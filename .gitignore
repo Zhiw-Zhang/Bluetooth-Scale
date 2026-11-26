@@ -1,0 +1,6 @@
+/归档/
+*.eprj2-wal
+*.eprj2-shm
+*.eprj2-journal
+~$*
+Thumbs.db
