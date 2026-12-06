@@ -1,0 +1,42 @@
+V1.4 load cell and INA333 analog signal chain
+* Load voltage represents weight in kilograms.
+* Full bridge: 350 ohm arms, 2 mV/V at 10 kg.
+* Ideal 3.3 V excitation and ideal 1.25 V reference.
+* ADS1232 boundary: differential input filter with a high-impedance load.
+.include INA333.lib
+VAA excite 0 3.3
+VBias bias 0 1.25
+VLoad load 0 DC 0 AC 1 PWL(0 0 5m 0 5.001m 10 12m 10 12.001m 0 20m 0)
+
+BBridge1 excite bridge_p I={V(excite,bridge_p)/(350*(1-0.0002*V(load)))}
+BBridge2 bridge_p 0 I={V(bridge_p)/(350*(1+0.0002*V(load)))}
+BBridge3 excite bridge_n I={V(excite,bridge_n)/(350*(1+0.0002*V(load)))}
+BBridge4 bridge_n 0 I={V(bridge_n)/(350*(1-0.0002*V(load)))}
+
+R1 bridge_p ina_p 100
+R2 bridge_n ina_n 100
+C1 ina_p ina_n 100n
+R3 rg_p rg_n 1k
+XU1 ina_p ina_n excite 0 amp_out bias rg_p rg_n INA333
+R4 amp_out adc_p 47
+R5 bias adc_n 47
+C2 adc_p adc_n 100n
+RInput adc_p adc_n 1G
+EAdcDiff adc_diff 0 adc_p adc_n 1
+* Nominal internal PGA bypass pole (datasheet 7.3.3.1); no ADC sampling.
+EPga pga_drive 0 adc_diff 0 1
+RPga pga_drive mod_in 2.2105k
+C3 mod_in 0 100n
+EBridgeDiff bridge_diff 0 bridge_p bridge_n 1
+EFilterDiff filter_diff 0 ina_p ina_n 1
+
+.temp 27
+.options method=gear reltol=1e-3 vntol=1e-6 abstol=1e-12 itl1=400
+.control
+set wr_singlescale
+set wr_vecnames
+tran 2u 20m 0 2u
+wrdata tran.dat v(load) v(bridge_diff) v(amp_out) v(adc_diff) v(mod_in)
+quit
+.endc
+.end

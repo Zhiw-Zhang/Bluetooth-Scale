@@ -1,0 +1,12 @@
+V1.4 engine smoke test
+V1 5v 0 5
+R1 5v midpoint 1k
+R2 midpoint 0 1k
+.control
+set wr_singlescale
+set wr_vecnames
+op
+wrdata smoke.dat v(midpoint)
+quit
+.endc
+.end

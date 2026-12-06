@@ -1,0 +1,49 @@
+V1.4 supply selection and isolation, buzzer, LED and tare switch
+* JP1 selects J1 or J2. JP2 is open during the USB-programming steps.
+VA J1_SRC 0 5
+VB J2_SRC 0 5.02
+SAdapter J1_SRC J1_BUS adapter 0 SWMOD
+RAdapter J1_BUS SYS5 0.1
+SBattery J2_SRC J2_BUS battery 0 SWMOD
+RBattery J2_BUS SYS5 0.1
+RSystem SYS5 0 1k
+VAdapterOn adapter 0 PWL(0 1 11.3m 1 11.31m 0)
+VBatteryOn battery 0 PWL(0 0 13m 0 13.01m 1)
+VUSB USB_SRC 0 5.15
+VJumper jumper 0 PWL(0 1 5m 1 5.01m 0 13.2m 0 13.21m 1)
+VUsbOn usb_on 0 PWL(0 0 9m 0 9.01m 1 12.4m 1 12.41m 0)
+SJP2 SYS5 ESP5 jumper 0 SWMOD
+SUSB USB_SRC ESP5 usb_on 0 SWMOD
+.model SWMOD SW(Ron=0.01 Roff=1G Vt=0.5 Vh=0.1)
+RESPLoad ESP5 0 100
+* Nominal regulator and bias, both supplied by the selected system rail.
+BAnalog A3V3 0 V={min(3.3,max(0,V(SYS5)-0.25))}
+EBias VBIAS 0 A3V3 0 0.3787878788
+BDigital D3V3 0 V={min(3.3,max(0,V(ESP5)-0.3))}
+VGPIO drive 0 PWL(0 0 1m 0 1.001m 3.3 3m 3.3 3.001m 0)
+RBase drive base 1k
+RPull base 0 100k
+Q1 buzzer_low base 0 Q3904
+.model Q3904 NPN(IS=6.7f BF=150 VAF=75)
+DBuzzer buzzer_low SYS5 DCLAMP
+.model DCLAMP D(IS=2u N=1.1)
+RBuzzer SYS5 buzzer_low 250
+* GPIO32 drives the green LED through R8. GPIO33 sees an active-low SW1.
+VLedOn led_on 0 PWL(0 0 1.2m 0 1.201m 1 2.7m 1 2.701m 0)
+BLedDrive led_drive 0 V={V(D3V3)*V(led_on)}
+VLedSense led_drive led_in 0
+R8 led_in led_anode 1k
+D1 led_anode 0 GREEN_LED
+.model GREEN_LED D(IS=1e-22 N=1.8)
+R9 D3V3 tare 10k
+C12 tare 0 100n
+VTarePress tare_press 0 PWL(0 0 1.5m 0 1.501m 1 2.4m 1 2.401m 0)
+SW1 tare 0 tare_press 0 SWMOD
+.control
+set wr_singlescale
+set wr_vecnames
+tran 2u 15m 0 2u
+wrdata power.dat v(SYS5) v(ESP5) v(A3V3) v(VBIAS) v(buzzer_low) i(VA) i(VUSB) v(D3V3) v(tare) i(VLedSense) i(VB)
+quit
+.endc
+.end
