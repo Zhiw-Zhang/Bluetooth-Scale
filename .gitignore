@@ -5,6 +5,8 @@
 ~$*
 Thumbs.db
 /.scale-build/
+/easyeda-mcp-fix/
+/outputs/
 /android/.gradle/
 /android/.kotlin/
 /android/app/build/
