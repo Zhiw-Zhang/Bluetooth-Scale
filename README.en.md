@@ -6,11 +6,13 @@ A four-wire load cell feeds an INA333 instrumentation amplifier and an ADS1232 A
 
 ## Hardware V1.5.1
 
+[Revision history and Git tags](hardware/CHANGELOG.md) · [ESP32 alignment template](hardware/ESP32_Alignment.pdf)
+
 The 100 × 80 mm two-layer board uses 5 V USB-C power, 100 Ω resistors at R4 and R5, and two 19-pin sockets for the ESP32. Check the actual board against the 25.40 mm row spacing and pin orientation before ordering. The optional J2 input expects a regulated 5 V module. The board has no battery charger.
 
-- [EasyEDA Pro project](hardware/V1.5.1/BLE_Scale_V1.5.1.eprj2) and [Gerber archive](hardware/V1.5.1/fabrication/BLE_Scale_V1.5.1_Gerber.zip)
-- [Bill of materials](hardware/V1.5.1/BLE_Scale_V1.5.1_BOM.xlsx) and [pick-and-place coordinates](hardware/V1.5.1/fabrication/BLE_Scale_V1.5.1_PickPlace.xlsx)
-- [Assembly notes and test points](hardware/V1.5.1/assembly.md) and [ESP32 references](references/esp32/README.md)
+- [EasyEDA Pro project](hardware/BLE_Scale.eprj2) and [Gerber archive](hardware/fabrication/BLE_Scale_V1.5.1_Gerber.zip)
+- [Bill of materials](hardware/BLE_Scale_BOM.xlsx) and [pick-and-place coordinates](hardware/fabrication/BLE_Scale_V1.5.1_PickPlace.xlsx)
+- [Assembly notes and test points](hardware/assembly.md) and [ESP32 references](references/esp32/README.md)
 
 With the component side facing you and the main USB-C port at the bottom, read J_SENSOR from the square pad upward as E+, E−, S−, S+. Check the sensor's excitation rating and lead labels. For flashing, disconnect both board supplies and USB, remove JP2 and take out the ESP32. Unplug USB before reinstalling the module and jumper.
 

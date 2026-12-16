@@ -6,12 +6,12 @@
 
 ## 版本对照
 
-当前硬件为 **V1.5.1 打样版**，采用 USB-C 供电，R4、R5 为 100 Ω。打板前核对 ESP32 实物排距和方向。V1.3 的制造文件保存在提交 `28c8a5b`。
+当前硬件为 **V1.5.1 打样版**，采用 USB-C 供电，R4、R5 为 100 Ω。打板前核对 ESP32 实物排距和方向。历史工程和制造文件见[硬件版本记录](hardware/CHANGELOG.md)。
 
 | 文件 | 内容 |
 | --- | --- |
-| [V1.5.1 嘉立创工程](hardware/V1.5.1/BLE_Scale_V1.5.1.eprj2) | 原理图和 100 × 80 mm 双层 PCB |
-| [V1.5.1 制板文件](hardware/V1.5.1/fabrication/BLE_Scale_V1.5.1_Gerber.zip) | 板面丝印 BLE SCALE V1.5.1 |
+| [V1.5.1 嘉立创工程](hardware/BLE_Scale.eprj2) | 原理图和 100 × 80 mm 双层 PCB |
+| [V1.5.1 制板文件](hardware/fabrication/BLE_Scale_V1.5.1_Gerber.zip) | 板面丝印 BLE SCALE V1.5.1 |
 | [硬件与接线](hardware/README.md) | 直插对位、跳帽和测试点 |
 | [功能仿真](simulation/README.md) | 可复跑网表、模型和结果 |
 
@@ -43,7 +43,7 @@ pwsh -NoProfile -File ./android/build.ps1
 
 ## 当前状态
 
-- V1.5.1 为 100 × 80 mm 双层板，45 个器件、20 个过孔。PCB 严格 DRC 通过，原理图仅有 U5-4 悬空警告。 [装配与检查记录](hardware/V1.5.1/assembly.md)
+- V1.5.1 为 100 × 80 mm 双层板，45 个器件、20 个过孔。PCB 严格 DRC 通过，原理图仅有 U5-4 悬空警告。 [装配与检查记录](hardware/assembly.md)
 - **截至文档更新，尚未采购，也未打板下单。**
 - ngspice 已复跑称重、供电和外围功能工况。V1.4 前端模型中 47 Ω 未通过，100 Ω 对照通过。V1.5.1 整机性能待实测。 [仿真验收记录](simulation/README.md)
 - ESP32 和 Android 基础工程已建立，报文共用 [BLE 协议 v1](android/ble-protocol.md)。ADC 采样、称重换算和 5 g 显示数据已通过软件检查，实物称重和误差待验。[采样验收记录](tests/sampling/module-2.md) · [称重验收记录](tests/weighing/module-3.md)
