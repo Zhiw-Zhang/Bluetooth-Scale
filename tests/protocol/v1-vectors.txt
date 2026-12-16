@@ -1,0 +1,45 @@
+# kind name wire-hex expected-fields (decimal)
+# weight fields: status source sample-sequence grams (dash means no valid weight)
+weight zero 0100010000000000 0 0 0 0
+weight positive 010001003412f701 0 0 4660 503
+weight negative 010001003512fdff 0 0 4661 -3
+weight full-scale 01000100ffff1027 0 0 65535 10000
+weight negative-full-scale 010001000000f0d8 0 0 0 -10000
+weight simulated 010001010200f401 0 1 2 500
+weight uncalibrated 0101010001000000 1 0 1 -
+weight unavailable 0102010002000000 2 0 2 -
+weight over-range 0103010003000000 3 0 3 -
+reject-weight unknown-unit 0100020000000000
+reject-weight future-version 0200010000000000
+reject-weight unavailable-with-weight 0102010000000100
+reject-weight valid-above-range 0100010000001127
+reject-weight valid-below-range 010001000000efd8
+reject-weight valid-negative-20000 010001000000e0b1
+reject-weight valid-int16-min 0100010000000080
+reject-weight short-weight 01000100000000
+# command fields: operation request-id reference-grams
+command capture-zero 010101010000 1 257 0
+command capture-reference 01020201e803 2 258 1000
+command cancel 010303010000 3 259 0
+command max-reference 0102ffff1027 2 65535 10000
+reject-command unknown-operation 010401000000
+reject-command zero-reference 010202010000
+reject-command reference-over-range 010202011127
+reject-command zero-command-with-mass 010101010100
+reject-command short-command 01010101
+reject-command zero-request-id 010300000000
+# result fields: operation status zero-captured has-calibration request-id revision
+result first-boot 0100000000000000 0 0 0 0 0 0
+result restored-revision 0100000200003412 0 0 0 1 0 4660
+result sampling 0101010001010000 1 1 0 0 257 0
+result zero-captured 0101020101010000 1 2 1 0 257 0
+result reference-saved 0102020202010100 2 2 0 1 258 1
+result reference-unstable 0102030302010700 2 3 1 1 258 7
+result canceled 0103090203010100 3 9 0 1 259 1
+reject-result snapshot-with-request 0100000001000000
+reject-result reserved-flag 0100008000000000
+reject-result future-version 0200000000000000
+uuid service 76bdb85c-afd6-4aa4-bd08-1acf3b121c96
+uuid weight 76bdb85d-afd6-4aa4-bd08-1acf3b121c96
+uuid calibration-command 76bdb85e-afd6-4aa4-bd08-1acf3b121c96
+uuid calibration-result 76bdb85f-afd6-4aa4-bd08-1acf3b121c96

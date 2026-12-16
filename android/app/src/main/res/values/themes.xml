@@ -1,0 +1,10 @@
+<resources>
+    <color name="scale_canvas">#EDF4F0</color>
+    <style name="ScaleTheme" parent="@android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@color/scale_canvas</item>
+        <item name="android:statusBarColor">@color/scale_canvas</item>
+        <item name="android:navigationBarColor">@color/scale_canvas</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowLightNavigationBar">true</item>
+    </style>
+</resources>
