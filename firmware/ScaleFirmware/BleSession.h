@@ -14,6 +14,8 @@ struct BleLink {
   bool connected = false;
   bool weightSubscribed = false;
   bool resultSubscribed = false;
+  bool telemetrySubscribed = false;
+  bool diagnosticsSubscribed = false;
   bool congested = false;
   BleFailure failure = BleFailure::None;
 
@@ -76,6 +78,8 @@ class BleSession {
   }
 
   constexpr void setWeightSubscription(bool enabled) { link_.weightSubscribed = enabled; }
+  constexpr void setTelemetrySubscription(bool enabled) { link_.telemetrySubscribed = enabled; }
+  constexpr void setDiagnosticsSubscription(bool enabled) { link_.diagnosticsSubscribed = enabled; }
   constexpr void setResultSubscription(bool enabled) {
     link_.resultSubscribed = enabled;
     if (!enabled) {

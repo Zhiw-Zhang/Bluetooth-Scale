@@ -247,8 +247,42 @@ static_assert(cancelAndDisconnectDiscardPendingReference(), "cancel or disconnec
 static_assert(failedSaveKeepsPreviousCalibrationAndCanRetry(), "failed save, retry, revision wrap and new sample");
 static_assert(rejectsUnknownOrInvalidSavedRecords(), "invalid persisted calibration is ignored");
 static_assert(lostLinkAtCommitKeepsStoredCalibration(), "connection lost before commit leaves stored points intact");
+constexpr bool multiPointAddAndRecordRoundTrip() {
+  Rig rig;
+  capture(rig, kZero, 0, 0);
+  capture(rig, kReference, 3000, 100000);  // 1000 g @ 100000
+  const CalibrationCommand add3kg{CalibrationOperation::AddCalibrationPoint, 4, 3000};
+  const auto added = capture(rig, add3kg, 6000, 320000);
+  if (!reports(added, CalibrationStatus::Succeeded) || added->revision != 2 ||
+      rig.weighing.calibrationPointCount() != 3) {
+    return false;
+  }
+  const auto encodedTable = encodeCalibrationTableRecord(
+      {rig.weighing.calibrationTable().baseTwoPoint(), 2, rig.weighing.calibrationTable()});
+  const auto decodedTable = decodeCalibrationTableRecord(encodedTable);
+  return decodedTable && decodedTable->table.count == 3 &&
+         decodedTable->table.points[1].grams == 1000 &&
+         decodedTable->table.points[2].grams == 3000 &&
+         decodedTable->table.points[2].code == 320000;
+}
+
+constexpr bool tareAndRangeModeCommandsSucceed() {
+  Rig rig;
+  rig.weighing.setCalibration({0, 100000, 1000});
+  rig.weighing.update(SampleStatus::Ready, {50000, 100});
+  const auto setPrec = rig.controller.handleCommand({CalibrationOperation::SetRangeMode, 10, 1}, 200);
+  const auto doTare = rig.controller.handleCommand({CalibrationOperation::Tare, 11, 0}, 300);
+  const auto clearTare = rig.controller.handleCommand({CalibrationOperation::Tare, 12, 1}, 400);
+  return reports(setPrec, CalibrationStatus::Succeeded) &&
+         rig.weighing.rangeMode() == RangeMode::Precision1g &&
+         reports(doTare, CalibrationStatus::Succeeded) &&
+         reports(clearTare, CalibrationStatus::Succeeded) && !rig.weighing.isTared();
+}
+
 static_assert(encodeCalibrationRecord({{-3, -120003, 1000}, 257}) ==
                   CalibrationRecord{{1, 1, 1, 0xe8, 0x03, 0xfd, 0xff, 0xff, 0x3d, 0x2b, 0xfe}},
               "fixed layout for signed ADC codes, grams and revision");
+static_assert(multiPointAddAndRecordRoundTrip(), "multi-point calibration add and v2 NVS table serialization");
+static_assert(tareAndRangeModeCommandsSucceed(), "BLE tare and range-mode commands");
 
 }  // namespace

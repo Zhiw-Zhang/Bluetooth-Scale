@@ -1,6 +1,13 @@
 # 手机端
 
-首版采用原生 Kotlin Android App。可以搜索并手动选择电子秤，以 5 g 分度显示重量，以及通过“采集空载”和“采集砝码并标定”提交两点标定。App 在前台断连后清空显示，并在 10 秒内自动尝试重连同一设备。
+采用原生 Kotlin Android App（最低 API 26，目标 API 35）。支持以下功能：
+
+- **连接与稳定性**：按服务 UUID 搜索选秤、记忆上次连接设备（`SharedPreferences` 一键重连）、Android 8–11（API 26–30）扫描前自动检查系统定位开关并引导开启、优雅断开释放 `BluetoothGatt` 规避 `status=133`、前台断连立即清空读数并在 10 秒内自动重连，以及完整 `configChanges` 配置防旋转/切深色模式断连。
+- **三档量程与实时称重**：支持 **自动多量程**（`0–3 kg @ 1 g`，`3–10 kg @ 5 g` 带迟滞）、**精密 `1 g`** 与 **标准 `5 g`** 三档切换；提供无线 **去皮 / 清皮**、**`g / kg` 单位切换**，以及实时电池电量/电压徽标（兼容无遥测特征值的首版固件）。
+- **受保护多点标定**：标定面板默认折叠并带口令锁（`1234` 或长按解锁），支持先完成两点基础标定（采集空载 → 采集砝码），再继续 **追加分段标定点（最多 5 点）** 修正非线性。
+- **三步智能配料助手（`recipe_alert`）**：内置烘焙 / 手冲咖啡 / 实验三步配方预设并支持自定义 1–5 步，展示进度条、剩余克数与色标状态，点击“去皮进入下一步”自动联动板载蜂鸣器与 LED 声光提示（[ScaleRecipe.kt](app/src/main/java/org/analogcircuit/scale/ScaleRecipe.kt)）。
+- **实时滤波波形与硬件 ADC 诊断**：纯原生 `Canvas` 绘制近 30 秒重量波形（含配料目标虚线参考）与峰/谷/均值/抖动 P-P 统计（[WeightChartView.kt](app/src/main/java/org/analogcircuit/scale/WeightChartView.kt)）；可展开查看固件原始 ADC 码、噪声峰峰值（codes）及温漂零点追踪补偿量（mg）。
+- **称重历史与 CSV 导出**：内置本地 SQLite（[ScaleHistoryStore.kt](app/src/main/java/org/analogcircuit/scale/ScaleHistoryStore.kt)）保存称重记录（含时间戳、克重、档位、去皮标记与来源），并支持一键导出/分享 CSV 文件。
 
 固件与 App 共用 [BLE 协议 v1](ble-protocol.md) 和 [报文样例](../tests/protocol/v1-vectors.txt)。
 

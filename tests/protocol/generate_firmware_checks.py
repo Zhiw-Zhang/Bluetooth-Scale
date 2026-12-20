@@ -13,6 +13,8 @@ def build_checks(vectors):
         "weight": "kWeightUuid",
         "calibration-command": "kCalibrationCommandUuid",
         "calibration-result": "kCalibrationResultUuid",
+        "telemetry": "kTelemetryUuid",
+        "diagnostics": "kDiagnosticsUuid",
     }
     for row in vectors:
         if not row or row.startswith("#"):
@@ -30,6 +32,24 @@ def build_checks(vectors):
             call = (f"encodeCalibrationResult({{static_cast<CalibrationOperation>({operation}), "
                     f"static_cast<CalibrationStatus>({status}), {zero}, {saved}, {request}, {revision}}})")
             yield f'static_assert({array_literal(encoded)} == {call}, "{name}");'
+        elif kind == "telemetry":
+            batt_pct, batt_mv, range_mode, step_g, flags, cal_pts = fields
+            flags_int = int(flags)
+            tared = "true" if (flags_int & 1) else "false"
+            low_batt = "true" if (flags_int & 2) else "false"
+            usb_pwr = "true" if (flags_int & 4) else "false"
+            stable = "true" if (flags_int & 8) else "false"
+            call = (f"encodeTelemetry({{{batt_pct}, {batt_mv}, static_cast<RangeMode>({range_mode}), "
+                    f"{step_g}, {tared}, {low_batt}, {usb_pwr}, {stable}, {cal_pts}}})")
+            yield f'static_assert({array_literal(encoded)} == {call}, "{name}");'
+        elif kind == "diagnostics":
+            flags, noise_pp, raw_code, zero_track_mg, recipe_state = fields
+            flags_int = int(flags)
+            zt_enabled = "true" if (flags_int & 1) else "false"
+            raw_valid = "true" if (flags_int & 2) else "false"
+            call = (f"encodeDiagnostics({{{zt_enabled}, {raw_valid}, {noise_pp}, {raw_code}, "
+                    f"{zero_track_mg}, static_cast<RecipeAlertState>({recipe_state})}})")
+            yield f'static_assert({array_literal(encoded)} == {call}, "{name}");'
         elif kind in {"command", "reject-command"}:
             yield "static_assert([] {"
             yield f"  constexpr auto bytes = {array_literal(encoded)};"
@@ -42,7 +62,7 @@ def build_checks(vectors):
             else:
                 yield "  return !decodeCalibrationCommand(bytes.data(), bytes.size(), command);"
             yield f'}}(), "{name}");'
-        elif kind not in {"reject-weight", "reject-result"}:
+        elif kind not in {"reject-weight", "reject-result", "reject-telemetry", "reject-diagnostics"}:
             raise ValueError(f"Unknown vector kind: {kind}")
 
 

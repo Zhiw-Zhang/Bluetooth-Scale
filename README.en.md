@@ -18,7 +18,7 @@ The design targets a **0–10 kg range with 5 g display increments** (physical a
 
 | Metric | Target | Current Verification Status |
 | --- | --- | --- |
-| Range / Display Increment | `0–10 kg` / `5 g` (`1 g` protocol resolution, `1 mg` internal filter resolution) | Conversion & simulated integration passed; physical bench tests pending |
+| Range / Display Increment | `0–10 kg` / 3 selectable modes (Auto Multi-Interval `0–3 kg @ 1 g`, `3–10 kg @ 5 g` / Precision `1 g` / Standard `5 g`; `1 mg` internal filter resolution) | Conversion, hysteresis & piecewise calibration checks passed; physical bench pending |
 | Accuracy / Repeatability / Eccentricity | Error `±5 g` (±1d), repeatability `≤ 2.5 g`, corner load `≤ 10 g` | Pending calibration and test-weight sweep on assembled PCB |
 | Wireless Update Rate | `10 Hz` BLE notifications / `≥ 5 Hz` phone display refresh | Measured **`10.0 Hz`** on both ESP32 notify and Android screen capture (simulated) |
 | Continuous Stability | `≥ 30 min` continuous operation | Pending physical prototype measurement |
@@ -83,27 +83,31 @@ flowchart LR
 Built with Arduino CLI and ESP32 Arduino core `3.3.12-cn` (`esp32:esp32:esp32`), organized as dependency-free C++ headers centered around [ScaleFirmware.ino](firmware/ScaleFirmware/ScaleFirmware.ino):
 
 * **Dual Sample Sources ([`AdcSampling.h`](firmware/ScaleFirmware/AdcSampling.h) · [`Esp32Ads1232Pins.h`](firmware/ScaleFirmware/Esp32Ads1232Pins.h))**:
-  * Default builds drive the `ADS1232` (`GPIO34 DOUT`, `GPIO25 SCLK`, `GPIO26 PDWN`), decoding signed 24-bit codes with `timeout`, `missed_ready`, and `data_line_fault` diagnostics.
-  * `-Simulated` builds emit deterministic synthetic samples every ~100 ms and expose a 115200-baud serial console (`raw <code>`, `zero`, `ref <grams>`, `cancel`, `status`) for hardware-free app bring-up.
-* **Filtering & Weight Conversion ([`Weighing.h`](firmware/ScaleFirmware/Weighing.h))**: 3-sample median filter supporting both load-cell polarities, internal milligram retention (`filtered_mg`), bidirectional `±10,000 g` over-range detection, and automatic filter reset on faults or recalibration.
-* **Two-Step Calibration & NVS Persistence ([`Calibration.h`](firmware/ScaleFirmware/Calibration.h) · [`CalibrationNvs.h`](firmware/ScaleFirmware/CalibrationNvs.h))**: Enforces a 500 ms settling wait plus 20-sample stability (`≤ 512` code span) and minimum span (`≥ 4096` codes) checks before committing to ESP32 NVS with an incrementing revision counter. Real and simulated modes use separate NVS namespaces (`scale-cal` / `scale-sim-cal`).
-* **BLE GATT Service ([`ScaleBleService.cpp`](firmware/ScaleFirmware/ScaleBleService.cpp) · [`BleSession.h`](firmware/ScaleFirmware/BleSession.h))**: Advertises `Scale-XXXX` (`Scale-Sim-XXXX` in simulation), schedules 100 ms weight notifications without backlog queuing, and handles calibration writes and Indicate acknowledgments (with a 3 s confirmation timeout).
-* **Compile-Time Verification**: Includes **91 `static_assert` checks** across protocol (30), sampling (16), weighing (26), calibration (11), and BLE (8) modules against shared test vectors.
+  * Default builds drive the `ADS1232` (`GPIO34 DOUT`, `GPIO25 SCLK`, `GPIO26 PDWN`) with **26-SCLK startup self-offset calibration**, 25-SCLK continuous signed 24-bit reads, and `timeout`, `missed_ready`, and `data_line_fault` diagnostics.
+  * `-Simulated` builds emit deterministic synthetic samples every ~100 ms and expose a 115200-baud serial console (`raw <code>`, `zero`, `ref <grams>`, `addref <grams>`, `tare`, `untare`, `mode <0|1|2>`, `cancel`, `status`) for hardware-free app bring-up.
+* **Three-Mode Range Switching, Composite Filtering & Zero-Tracking ([`Weighing.h`](firmware/ScaleFirmware/Weighing.h))**: Supports **Auto Multi-Interval** (`0–3 kg @ 1 g`, `3–10 kg @ 5 g` with `3050 g / 2950 g` hysteresis), **Precision `1 g`**, and **Standard `5 g`** modes; pairs a 3-sample median filter with adaptive 4/8-point moving averaging (`>15 g` step-reset bypass), Schmitt display hysteresis, `±10% F.S` boot auto-zero, GB/T 7722 slow thermal zero-tracking (`±0.45 g` band, preserving real `≥ 1 g` objects), and milligram-space container tare.
+* **2–5 Point Piecewise Calibration & NVS Persistence ([`Calibration.h`](firmware/ScaleFirmware/Calibration.h) · [`CalibrationNvs.h`](firmware/ScaleFirmware/CalibrationNvs.h))**: Starts with two-step zero + reference calibration (500 ms settle + 20-sample stability checks) and supports adding up to 5 piecewise calibration points to correct full-scale non-linearity, persisted in separate NVS namespaces (`scale-cal` / `scale-sim-cal`).
+* **Recipe Alert & On-Board V2.1 Peripherals ([`RecipeAlert.h`](firmware/ScaleFirmware/RecipeAlert.h) · [`ScalePeripherals.h`](firmware/ScaleFirmware/ScalePeripherals.h))**: Implements an edge-triggered, non-repeating recipe dosing alert state machine (`Below / Approaching / Reached / OverTarget`) driving `J4 (GPIO27)` buzzer and `D1 (GPIO32)` LED patterns, plus `SW1 (GPIO33)` tare/gear cycling, `GPIO35 BAT_ADC` battery voltage/percentage sensing, and 5-minute idle Deep Sleep.
+* **BLE GATT Service ([`ScaleBleService.cpp`](firmware/ScaleFirmware/ScaleBleService.cpp) · [`BleSession.h`](firmware/ScaleFirmware/BleSession.h))**: Advertises `Scale-XXXX` (`Scale-Sim-XXXX` in simulation), schedules 100 ms weight notifications without backlog queuing, adds optional **Telemetry (`76bdb860-...`)** and **Diagnostics (`76bdb861-...`)** characteristics, and handles calibration, tare, range-mode, and recipe-target commands (with a 3 s confirmation timeout).
+* **Compile-Time Verification**: Includes **118 `static_assert` checks** across protocol (49), sampling (16), weighing & recipe alert (32), calibration (13), and BLE (8) modules against shared test vectors.
 
 ### 3. Android App ([`android/`](android/README.md))
 
-A lightweight native Kotlin application (`org.analogcircuit.scale`, `v0.1.1`, **Android 8.0–15 / API 26–35**) using only the standard Android SDK and JUnit 4:
+A lightweight native Kotlin application (`org.analogcircuit.scale`, **Android 8.0–15 / API 26–35**) using only the standard Android SDK and JUnit 4:
 
-* **Discovery & Session Lifecycle ([`ScaleBleClient.kt`](android/app/src/main/java/org/analogcircuit/scale/ScaleBleClient.kt))**: Filters BLE scans by the primary service UUID for manual scale selection, auto-subscribes to weight notifications and calibration indications, clears stale readings immediately on disconnect, and retries reconnecting to the same device within a 10 s foreground window.
-* **Live Display & Two-Step Calibration UI ([`MainActivity.kt`](android/app/src/main/java/org/analogcircuit/scale/MainActivity.kt) · [`ScaleCalibration.kt`](android/app/src/main/java/org/analogcircuit/scale/ScaleCalibration.kt))**: Renders weights rounded to 5 g increments, clearly tags simulated sources and abnormal states (uncalibrated / unavailable / over-range), and drives zero-capture and reference-weight calibration with live revision feedback.
-* **Shared Protocol Tests ([`ScaleProtocol.kt`](android/app/src/main/java/org/analogcircuit/scale/ScaleProtocol.kt))**: Parses and encodes frames validated by 9 JVM unit tests (6 calibration state tests + 3 fixture tests loaded from [tests/protocol/v1-vectors.txt](tests/protocol/v1-vectors.txt)).
+* **Discovery & Connection Reliability ([`ScaleBleClient.kt`](android/app/src/main/java/org/analogcircuit/scale/ScaleBleClient.kt))**: Filters BLE scans by primary service UUID, remembers the last connected scale for quick reconnect, checks Location/GPS on Android 8–11 before scanning, closes `BluetoothGatt` gracefully to avoid `status=133`, handles configuration changes cleanly without disconnecting, clears stale readings immediately on disconnect, and retries reconnecting within a 10 s foreground window.
+* **Three-Gear Display, Live Chart, Recipe Assistant & ADC Diagnostics ([`MainActivity.kt`](android/app/src/main/java/org/analogcircuit/scale/MainActivity.kt) · [`WeightChartView.kt`](android/app/src/main/java/org/analogcircuit/scale/WeightChartView.kt) · [`ScaleRecipe.kt`](android/app/src/main/java/org/analogcircuit/scale/ScaleRecipe.kt))**: Switches between Auto / 1 g / 5 g modes and `g / kg` units, sends wireless tare/clear-tare, shows live battery voltage/% badges, renders a native `Canvas` 30-second waveform chart with min/max/avg/P-P jitter stats, drives a 3-step recipe assistant with on-board buzzer/LED cues, exposes collapsible raw ADC / noise P-P / zero-track diagnostics, and gates 2–5 point calibration behind a PIN (`1234` or long-press).
+* **History & CSV Export ([`ScaleHistoryStore.kt`](android/app/src/main/java/org/analogcircuit/scale/ScaleHistoryStore.kt))**: Persists timestamped weighing records in native SQLite and exports/shares CSV files directly from the app.
+* **Shared Protocol Tests ([`ScaleProtocol.kt`](android/app/src/main/java/org/analogcircuit/scale/ScaleProtocol.kt))**: Parses and encodes frames validated by **13 JVM unit tests** (7 calibration/control state tests + 6 protocol/gear/recipe/stats/CSV fixture tests loaded from [tests/protocol/v1-vectors.txt](tests/protocol/v1-vectors.txt)).
 
 ### 4. BLE Protocol v1 ([`android/ble-protocol.md`](android/ble-protocol.md))
 
-* One primary GATT service (`76bdb85c-...`) with three little-endian binary characteristics, rejecting frames with unexpected version or length:
+* One primary GATT service (`76bdb85c-...`) with five little-endian binary characteristics (Telemetry & Diagnostics are backward-compatible optional extensions):
   * **Weight (Notify, 8 bytes)**: version, status (`valid` / `needs_calibration` / `unavailable` / `over_range`), unit, source (`ADS1232` / `simulation`), `u16` sequence number, and `i16` signed grams (`−10000`..`10000`).
-  * **Calibration Command (Write with Response, 6 bytes)**: version, operation (`capture_zero` / `capture_reference` / `cancel`), `u16` request ID, and `u16` reference mass (g).
+  * **Calibration & Control Command (Write with Response, 6 bytes)**: version, operation (`1` zero / `2` reference / `3` cancel / `4` tare / `5` range mode / `6` add piecewise point / `7` set recipe target), `u16` request ID, and `u16` argument.
   * **Calibration Status & Ack (Read / Indicate, 8 bytes)**: version, echoed operation, 10 status codes, state flags, echoed request ID, and `u16` persisted revision.
+  * **Device Telemetry (Read / Notify, 8 bytes, optional)**: version, battery %, battery mV, range mode, active step (`1`/`5` g), status flags (tare/low-battery/USB/stable), and calibration point count.
+  * **Hardware Diagnostics & Recipe State (Read / Notify, 12 bytes, optional)**: version, flags, window noise peak-to-peak codes, signed raw ADC code, zero-tracking compensation (mg), and on-board recipe alert state.
 
 ---
 
@@ -122,7 +126,7 @@ pwsh -NoProfile -File ./firmware/build.ps1
 # Simulated build (no scale PCB required for Android app bring-up)
 pwsh -NoProfile -File ./firmware/build.ps1 -Simulated
 
-# Run all 91 compile-time static_assert checks across 5 modules
+# Run all 118 compile-time static_assert checks across 5 modules
 pwsh -NoProfile -File ./firmware/build.ps1 -CheckProtocol -CheckSampling -CheckWeighing -CheckCalibration -CheckBle
 ```
 
@@ -155,8 +159,8 @@ python -B -X utf8 ./simulation/run.py --ngspice ./simulation/.tools/ngspice/bin/
 | --- | --- | --- |
 | PCB DRC & Gerber Audit | ✅ Verified | `V2.1` passes two consecutive strict PCB DRC runs with **0 errors (`passed: true`)**; 4-layer Gerbers, drills, antenna keep-out, and flying-probe netlist independently verified ([assembly.md](hardware/assembly.md)) |
 | Front-End SPICE Simulation | ✅ Verified | `ngspice 41` + TI `INA333` model confirmed `100 Ω` stability vs. `47 Ω` oscillation ([simulation/README.md](simulation/README.md)) |
-| Firmware Build & Static Checks | ✅ Verified | Both ADS1232 and simulated builds compile cleanly; 91/91 `static_assert` checks pass ([tests/README.md](tests/README.md)) |
-| Android Build & Unit Tests | ✅ Verified | `v0.1.1` debug APK builds cleanly; 9/9 JVM unit tests pass ([module-6.md](tests/android/module-6.md)) |
+| Firmware Build & Static Checks | ✅ Verified | Both ADS1232 and simulated builds compile cleanly; 118/118 `static_assert` checks pass ([tests/README.md](tests/README.md)) |
+| Android Build & Unit Tests | ✅ Verified | Debug APK builds cleanly; 13/13 JVM unit tests pass ([module-6.md](tests/android/module-6.md)) |
 | Simulated End-to-End Bench | ✅ Core Passed | Physical ESP32-D0WD-V3 (`Scale-Sim-DC85`) + Android phone verified two-step calibration, ±10 kg range/over-range, NVS persistence, auto-reconnect, and **10.0 Hz** TX/display rates ([module-7.md](tests/integration/module-7.md)) |
 | Physical SMT & Weighing Bench | ⏳ In Progress | `V2.1` 4-layer Economic SMT fabrication pack ready; SMT ordering, 6-connector THT hand soldering, rail bring-up, and test-weight characterization pending |
 
@@ -164,17 +168,15 @@ python -B -X utf8 ./simulation/run.py --ngspice ./simulation/.tools/ngspice/bin/
 
 ## Roadmap
 
-* **Implemented (Software v0.1 / Hardware V2.1)**:
+* **Implemented (Software v0.2 / Hardware V2.1)**:
   * [x] 100 × 80 mm **4-layer** analog front-end + single-cell Li-ion charging/Power-Path (`TP4056 + TPS7A2030 3.0 V + GPIO35 battery sense + MT3608`) PCB and Economic SMT package
-  * [x] ESP32 ADS1232 driver and software-simulated ADC mode
-  * [x] 3-point median filter, bidirectional ±10 kg conversion, and NVS-backed two-step calibration
-  * [x] BLE Protocol v1 (10 Hz Notify + Indicate acknowledgments) with shared cross-platform test vectors
-  * [x] Native Kotlin Android app (scan/select, 5 g display, wireless two-step calibration, 10 s reconnect)
+  * [x] ESP32 ADS1232 driver (with 26-SCLK startup self-offset calibration) and software-simulated ADC mode
+  * [x] Three-mode range switching (Auto Multi-Interval / Precision 1 g / Standard 5 g), 3-point median + adaptive 4/8-point moving average + Schmitt display hysteresis, boot auto-zero, tare, and 2–5 point piecewise NVS calibration
+  * [x] Full V2.1 peripheral support: `SW1/D1/J4`, `GPIO35` battery sensing, and 5-minute idle Deep Sleep
+  * [x] BLE Protocol v1 + Telemetry/Control extensions (10 Hz Notify + Indicate + optional Telemetry) with shared cross-platform test vectors
+  * [x] Native Kotlin Android app (scan/select, remembered reconnect, 3-gear switching, `g/kg`, wireless tare, live battery badge, live 30 s waveform chart & jitter stats, 3-step recipe assistant with audio/LED alerts, raw ADC & zero-track diagnostics, PIN-guarded multi-point calibration, SQLite history & CSV export)
 * **Planned Extensions**:
   * [ ] `V2.1` SMT assembly, 6-part THT soldering, rail bring-up, and physical test-weight characterization (logged under `tests/`)
-  * [ ] Firmware peripherals & DSP: `SW1/D1/J4` drivers, auto-zero/tare, composite filter + 5 g hysteresis, 26-SCLK self-cal, `GPIO35` battery sense, and 5-min idle sleep
-  * [ ] Android UX: `g / kg` switching, wireless tare, guarded calibration entry, last-device reconnect, SQLite history & CSV export
-  * [ ] Multi-step recipe weighing state machine with LED/buzzer alerts (`recipe_alert`) and multi-point piecewise calibration
 
 ---
 

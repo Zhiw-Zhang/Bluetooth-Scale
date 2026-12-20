@@ -1,4 +1,5 @@
 #include "Weighing.h"
+#include "RecipeAlert.h"
 
 namespace {
 
@@ -185,6 +186,121 @@ static_assert(convert({-8388607, -8388606, 10000}, 8388606).filteredMilligrams =
 static_assert(protocolUsesWholeGrams(), "filtered grams are passed to the existing protocol");
 static_assert(protocolDoesNotEncodeOverRangeWeight(), "negative overload sends status without a weight");
 static_assert(medianWarmupPublishesTheFirstTwoFreshSamples(), "weight resumes before the median window fills");
+constexpr scale::WeightReading settle(Weighing& weighing, int32_t code, int count = 3) {
+  scale::WeightReading out{};
+  for (int i = 0; i < count; ++i) {
+    out = read(weighing, code);
+  }
+  return out;
+}
+
+constexpr bool multiPointPiecewiseCalibrationCorrectsNonLinearity() {
+  scale::CalibrationTable table{};
+  table.count = 4;
+  table.points[0] = {0, 0};
+  table.points[1] = {100000, 1000};   // 100 codes/g in 0..1kg
+  table.points[2] = {320000, 3000};   // 110 codes/g in 1..3kg
+  table.points[3] = {1160000, 10000}; // 120 codes/g in 3..10kg
+  Weighing weighing;
+  if (!weighing.setCalibrationTable(table)) return false;
+  if (settle(weighing, 50000).grams != 500) return false;
+  if (settle(weighing, 210000).grams != 2000) return false;
+  return settle(weighing, 740000).grams == 6500;
+}
+
+constexpr bool autoMultiIntervalSwitchesAtThreeKgWithHysteresis() {
+  Weighing weighing;
+  weighing.setCalibration({0, 1000000, 10000});
+  weighing.setRangeMode(scale::RangeMode::AutoMultiInterval);
+  const auto low = settle(weighing, 200300);      // 2003 g -> 1 g precision step
+  const auto midHigh = settle(weighing, 302000);  // 3020 g < 3050 g -> stays 1 g
+  const auto high = settle(weighing, 310000);     // 3100 g >= 3050 g -> switches to 5 g
+  const auto midLow = settle(weighing, 298000);   // 2980 g > 2950 g -> stays 5 g
+  const auto backLow = settle(weighing, 290300);  // 2903 g <= 2950 g -> returns to 1 g
+  return low.activeStepGrams == 1 && low.displayGrams == 2003 &&
+         midHigh.activeStepGrams == 1 &&
+         high.activeStepGrams == 5 && high.displayGrams == 3100 &&
+         midLow.activeStepGrams == 5 &&
+         backLow.activeStepGrams == 1 && backLow.displayGrams == 2903;
+}
+
+constexpr bool tareAndBootAutoZeroWorkInMilligramSpace() {
+  Weighing weighing;
+  weighing.setCalibration({0, 100000, 1000});
+  weighing.setRangeMode(scale::RangeMode::Precision1g);
+  // Boot offset of +120 g (within +-1000 g auto-zero range)
+  settle(weighing, 12000);
+  if (!weighing.tryBootAutoZero() || weighing.isTared()) return false;
+  if (settle(weighing, 12000).grams != 0) return false;
+  // Place 500 g container (+120 g boot preload = 620 g gross), tare, then add 250 g item (870 g gross)
+  settle(weighing, 62000);
+  if (!weighing.tare() || !weighing.isTared()) return false;
+  if (settle(weighing, 87000).grams != 250) return false;
+  // Clearing user tare preserves boot auto-zero: 870 - 120 = 750 g net on empty-zeroed pan
+  weighing.clearTare();
+  return !weighing.isTared() && settle(weighing, 87000).grams == 750;
+}
+
+constexpr bool precisionDeepFilterAndHysteresisSuppressJitter() {
+  Weighing weighing;
+  weighing.setCalibration({0, 1000000, 10000});  // 100 codes/g
+  weighing.setRangeMode(scale::RangeMode::Precision1g);
+  settle(weighing, 50000, 8);  // 500.0 g steady
+  // Small +-0.8 g jitter around 500.0 g must not flicker displayGrams away from 500 g.
+  const auto a = read(weighing, 50080);
+  const auto b = read(weighing, 49920);
+  const auto c = read(weighing, 50070);
+  return a.displayGrams == 500 && b.displayGrams == 500 && c.displayGrams == 500;
+}
+
+constexpr bool zeroTrackingCancelsSlowThermalDriftWithoutEatingRealObjects() {
+  Weighing weighing;
+  weighing.setCalibration({0, 1000000, 10000});  // 100 codes/g -> 30 codes = 0.30 g = 300 mg
+  weighing.setRangeMode(scale::RangeMode::Precision1g);
+  settle(weighing, 0, 5);
+  // Slow thermal drift of +300 mg (within +-450 mg band): after 25 stable samples it tracks to ~0 mg.
+  const auto tracked = settle(weighing, 30, 25);
+  const bool driftTracked = tracked.filteredMilligrams == 0 && weighing.zeroTrackMilligrams() == 300;
+  // Place a real 2 g coin (+2000 mg > 450 mg band): must NEVER be tracked away even after 30 samples.
+  const auto coin = settle(weighing, 230, 30);
+  const bool coinPreserved = coin.grams == 2 && weighing.zeroTrackMilligrams() == 300;
+  return driftTracked && coinPreserved;
+}
+
+constexpr bool recipeAlertStateMachineFiresNonRepeatingEdgeCues() {
+  scale::RecipeAlertController recipe;
+  recipe.setTarget(200);
+  if (recipe.state() != scale::RecipeAlertState::Below) return false;
+  const auto s1 = recipe.update(WeightStatus::Valid, 150, 1);
+  if (s1.state != scale::RecipeAlertState::Below || s1.cue != scale::RecipeCueEvent::None) return false;
+  // Enter approaching (180..197 g for 200 g target): fires once, second read stays silent.
+  const auto s2 = recipe.update(WeightStatus::Valid, 185, 1);
+  const auto s3 = recipe.update(WeightStatus::Valid, 190, 1);
+  if (s2.state != scale::RecipeAlertState::Approaching || s2.cue != scale::RecipeCueEvent::Approaching) return false;
+  if (s3.state != scale::RecipeAlertState::Approaching || s3.cue != scale::RecipeCueEvent::None) return false;
+  // Reach target (198..202 g in 1 g mode): fires once, boundary jitter does not repeat.
+  const auto s4 = recipe.update(WeightStatus::Valid, 200, 1);
+  const auto s5 = recipe.update(WeightStatus::Valid, 199, 1);
+  if (s4.state != scale::RecipeAlertState::Reached || s4.cue != scale::RecipeCueEvent::Reached) return false;
+  if (s5.state != scale::RecipeAlertState::Reached || s5.cue != scale::RecipeCueEvent::None) return false;
+  // Exceed target (>202 g): fires over-target once.
+  const auto s6 = recipe.update(WeightStatus::Valid, 208, 1);
+  const auto s7 = recipe.update(WeightStatus::Valid, 212, 1);
+  if (s6.state != scale::RecipeAlertState::OverTarget || s6.cue != scale::RecipeCueEvent::OverTarget) return false;
+  if (s7.state != scale::RecipeAlertState::OverTarget || s7.cue != scale::RecipeCueEvent::None) return false;
+  // Scoop back down below 80% (160 g): re-arms cues for next pour.
+  const auto s8 = recipe.update(WeightStatus::Valid, 100, 1);
+  const auto s9 = recipe.update(WeightStatus::Valid, 200, 1);
+  return s8.state == scale::RecipeAlertState::Below &&
+         s9.state == scale::RecipeAlertState::Reached && s9.cue == scale::RecipeCueEvent::Reached;
+}
+
 static_assert(simulationProducesExpectedWeights(), "simulated ADC feeds the production weighing path");
+static_assert(multiPointPiecewiseCalibrationCorrectsNonLinearity(), "piecewise linear multi-point calibration");
+static_assert(autoMultiIntervalSwitchesAtThreeKgWithHysteresis(), "GB/T 7722 multi-interval auto gear switching");
+static_assert(tareAndBootAutoZeroWorkInMilligramSpace(), "boot auto-zero and user container tare");
+static_assert(precisionDeepFilterAndHysteresisSuppressJitter(), "1 g precision filter and hysteresis suppress steady jitter");
+static_assert(zeroTrackingCancelsSlowThermalDriftWithoutEatingRealObjects(), "GB/T 7722 zero-tracking cancels drift without eating real objects");
+static_assert(recipeAlertStateMachineFiresNonRepeatingEdgeCues(), "recipe dosing alert state machine fires non-repeating cues");
 
 }  // namespace

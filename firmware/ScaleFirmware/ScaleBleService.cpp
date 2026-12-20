@@ -40,18 +40,31 @@ void ScaleBleService::begin(bool simulated) {
   BLEDevice::setCustomGattsHandler(onGattEvent);
 
   server_ = BLEDevice::createServer();
-  auto* service = server_->createService(kServiceUuid);
+  // 5 characteristics + 4 CCCD descriptors need >15 handles (reserve 30 for clean headroom).
+  auto* service = server_->createService(BLEUUID(kServiceUuid), 30);
   weight_ = service->createCharacteristic(kWeightUuid, BLECharacteristic::PROPERTY_NOTIFY);
   command_ = service->createCharacteristic(kCalibrationCommandUuid, BLECharacteristic::PROPERTY_WRITE);
   result_ = service->createCharacteristic(kCalibrationResultUuid,
                                            BLECharacteristic::PROPERTY_READ | BLECharacteristic::PROPERTY_INDICATE);
+  telemetryChar_ = service->createCharacteristic(kTelemetryUuid,
+                                                  BLECharacteristic::PROPERTY_READ | BLECharacteristic::PROPERTY_NOTIFY);
+  diagnosticsChar_ = service->createCharacteristic(
+      kDiagnosticsUuid, BLECharacteristic::PROPERTY_READ | BLECharacteristic::PROPERTY_NOTIFY);
   command_->setAccessPermissions(ESP_GATT_PERM_WRITE);
   result_->setAccessPermissions(ESP_GATT_PERM_READ);
+  telemetryChar_->setAccessPermissions(ESP_GATT_PERM_READ);
+  diagnosticsChar_->setAccessPermissions(ESP_GATT_PERM_READ);
   result_->setCallbacks(&reader_);
+  telemetryChar_->setCallbacks(&telemetryReader_);
+  diagnosticsChar_->setCallbacks(&diagnosticsReader_);
   weightSubscription_ = new BLE2902();
   resultSubscription_ = new BLE2902();
+  telemetrySubscription_ = new BLE2902();
+  diagnosticsSubscription_ = new BLE2902();
   weight_->addDescriptor(weightSubscription_);
   result_->addDescriptor(resultSubscription_);
+  telemetryChar_->addDescriptor(telemetrySubscription_);
+  diagnosticsChar_->addDescriptor(diagnosticsSubscription_);
   service->start();
 
   auto* advertising = BLEDevice::getAdvertising();
@@ -74,6 +87,16 @@ void ScaleBleService::updateSnapshot(const CalibrationResult& snapshot, uint32_t
   }
 }
 
+void ScaleBleService::updateTelemetry(const ScaleTelemetry& telemetry) {
+  const LinkLock lock(mutex_);
+  telemetry_ = telemetry;
+}
+
+void ScaleBleService::updateDiagnostics(const ScaleDiagnostics& diagnostics) {
+  const LinkLock lock(mutex_);
+  diagnostics_ = diagnostics;
+}
+
 CalibrationResult ScaleBleService::readSnapshot(uint16_t connection) {
   const LinkLock lock(mutex_);
   auto snapshot = snapshot_;
@@ -83,8 +106,28 @@ CalibrationResult ScaleBleService::readSnapshot(uint16_t connection) {
   return snapshot;
 }
 
+ScaleTelemetry ScaleBleService::readTelemetry() {
+  const LinkLock lock(mutex_);
+  return telemetry_;
+}
+
+ScaleDiagnostics ScaleBleService::readDiagnostics() {
+  const LinkLock lock(mutex_);
+  return diagnostics_;
+}
+
 void ScaleBleService::SnapshotReader::onRead(BLECharacteristic* characteristic, esp_ble_gatts_cb_param_t* event) {
   const auto packet = encodeCalibrationResult(instance_->readSnapshot(event->read.conn_id));
+  characteristic->setValue(packet.data(), packet.size());
+}
+
+void ScaleBleService::TelemetryReader::onRead(BLECharacteristic* characteristic, esp_ble_gatts_cb_param_t*) {
+  const auto packet = encodeTelemetry(instance_->readTelemetry());
+  characteristic->setValue(packet.data(), packet.size());
+}
+
+void ScaleBleService::DiagnosticsReader::onRead(BLECharacteristic* characteristic, esp_ble_gatts_cb_param_t*) {
+  const auto packet = encodeDiagnostics(instance_->readDiagnostics());
   characteristic->setValue(packet.data(), packet.size());
 }
 
@@ -124,6 +167,44 @@ void ScaleBleService::sendWeight(const BleLink& previous, std::array<uint8_t, kW
   Serial.printf("# BLE notify ms=%lu seq=%u status=%u queued=%u\n",
                 static_cast<unsigned long>(at), static_cast<unsigned>(readU16(packet.data() + 4)),
                 static_cast<unsigned>(packet[1]), static_cast<unsigned>(result == ESP_OK));
+}
+
+void ScaleBleService::sendTelemetry(const BleLink& previous, const ScaleTelemetry& telemetry) {
+  esp_gatt_if_t interface;
+  {
+    const LinkLock lock(mutex_);
+    telemetry_ = telemetry;
+    const auto link = session_.link();
+    if (!session_.current(previous.generation) || !link.connected || !link.telemetrySubscribed || link.congested) {
+      return;
+    }
+    interface = interface_;
+  }
+  if (interface == ESP_GATT_IF_NONE) {
+    return;
+  }
+  auto packet = encodeTelemetry(telemetry);
+  esp_ble_gatts_send_indicate(interface, previous.connection, telemetryChar_->getHandle(),
+                              packet.size(), packet.data(), false);
+}
+
+void ScaleBleService::sendDiagnostics(const BleLink& previous, const ScaleDiagnostics& diagnostics) {
+  esp_gatt_if_t interface;
+  {
+    const LinkLock lock(mutex_);
+    diagnostics_ = diagnostics;
+    const auto link = session_.link();
+    if (!session_.current(previous.generation) || !link.connected || !link.diagnosticsSubscribed || link.congested) {
+      return;
+    }
+    interface = interface_;
+  }
+  if (interface == ESP_GATT_IF_NONE) {
+    return;
+  }
+  auto packet = encodeDiagnostics(diagnostics);
+  esp_ble_gatts_send_indicate(interface, previous.connection, diagnosticsChar_->getHandle(),
+                              packet.size(), packet.data(), false);
 }
 
 void ScaleBleService::pollIndications(const BleLink& previous, uint32_t nowMs) {
@@ -198,10 +279,11 @@ void ScaleBleService::handleGattEvent(esp_gatts_cb_event_t event, esp_gatt_if_t 
       if (!accepted) {
         server_->disconnect(parameters.connect.conn_id);
       } else {
-        // Reset the server's descriptor buffers. Send gates use this session's CCCD writes.
         const uint8_t unsubscribed[2]{};
         weightSubscription_->setValue(unsubscribed, sizeof(unsubscribed));
         resultSubscription_->setValue(unsubscribed, sizeof(unsubscribed));
+        telemetrySubscription_->setValue(unsubscribed, sizeof(unsubscribed));
+        diagnosticsSubscription_->setValue(unsubscribed, sizeof(unsubscribed));
       }
       break;
     }
@@ -271,6 +353,10 @@ void ScaleBleService::handleWrite(const esp_ble_gatts_cb_param_t::gatts_write_ev
         session_.setWeightSubscription(bits == 1);
       } else if (write.handle == resultSubscription_->getHandle()) {
         session_.setResultSubscription(bits == 2);
+      } else if (write.handle == telemetrySubscription_->getHandle()) {
+        session_.setTelemetrySubscription(bits == 1);
+      } else if (write.handle == diagnosticsSubscription_->getHandle()) {
+        session_.setDiagnosticsSubscription(bits == 1);
       }
     }
   }

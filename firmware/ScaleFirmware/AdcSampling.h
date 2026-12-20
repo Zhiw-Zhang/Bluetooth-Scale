@@ -26,6 +26,8 @@ class Ads1232 {
     powerDown(nowMs);
   }
 
+  constexpr void enterPowerDown(uint32_t nowMs) { powerDown(nowMs); }
+
   constexpr SampleStatus poll(uint32_t nowMs, RawSample& sample) {
     const uint32_t elapsed = nowMs - phaseStartedAtMs_;
     if (phase_ == Phase::PoweredDown) {
@@ -44,14 +46,15 @@ class Ads1232 {
         powerDown(nowMs);
         return SampleStatus::MissedReady;
       }
+      const bool selfCalibrate = (phase_ == Phase::Starting);
       uint32_t bits = 0;
-      if (!readCode(bits)) {
+      if (!readCode(bits, selfCalibrate)) {
         powerDown(nowMs);
         return SampleStatus::DataLineFault;
       }
       phase_ = Phase::Continuous;
       phaseStartedAtMs_ = nowMs;
-      lastHighAtMs_ = nowMs;  // The 25th clock verified the line is high.
+      lastHighAtMs_ = nowMs;  // The 25th/26th clock verified the line is high.
       sample = {decodeAds1232(bits), nowMs};
       return SampleStatus::Ready;
     }
@@ -69,7 +72,7 @@ class Ads1232 {
 
   static constexpr uint32_t kPowerSettleMs = 20;
   static constexpr uint32_t kPowerPulseUs = 64;
-  static constexpr uint32_t kFirstSampleTimeoutMs = 600;
+  static constexpr uint32_t kFirstSampleTimeoutMs = 900;
   static constexpr uint32_t kSampleTimeoutMs = 300;
   static constexpr uint32_t kReadyObservationMs = 20;
   static constexpr uint32_t kClockHalfPeriodUs = 1;
@@ -93,7 +96,7 @@ class Ads1232 {
     phaseStartedAtMs_ = nowMs;
   }
 
-  constexpr bool readCode(uint32_t& bits) {
+  constexpr bool readCode(uint32_t& bits, bool triggerOffsetCal) {
     pins_.beginRead();
     if (pins_.doutHigh()) {
       pins_.endRead();
@@ -114,6 +117,15 @@ class Ads1232 {
     pins_.clock(false);
     pins_.delayUs(kClockHalfPeriodUs);
     const bool idleHigh = pins_.doutHigh();
+
+    // TI ADS1232 Section 8.4.4: 26th SCLK triggers internal input-shorted self-offset calibration.
+    if (idleHigh && triggerOffsetCal) {
+      pins_.clock(true);
+      pins_.delayUs(kClockHalfPeriodUs);
+      pins_.clock(false);
+      pins_.delayUs(kClockHalfPeriodUs);
+    }
+
     pins_.endRead();
     return idleHigh;
   }

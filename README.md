@@ -18,7 +18,7 @@
 
 | 指标 | 设计目标 | 当前验证状态 |
 | --- | --- | --- |
-| 称重范围 / 显示分度 | `0–10 kg` / `5 g`（协议内精度 `1 g`，内部滤波精度 `1 mg`） | 软件换算与模拟联调通过；实物待测 |
+| 称重范围 / 显示分度 | `0–10 kg` / 三档可切（自动多量程 `0–3 kg @ 1 g`、`3–10 kg @ 5 g` / 精密 `1 g` / 标准 `5 g`；内部滤波 `1 mg`） | 软件换算、迟滞与多点标定断言通过；实物待测 |
 | 精度 / 重复性 / 偏载 | 基本误差 `±5 g`（±1d）、重复性 `≤ 2.5 g`、偏载 `≤ 10 g` | 待首板焊接后用标准砝码实测 |
 | 无线通信与刷新率 | BLE 4.2 发包 `10 Hz` / 手机显示刷新 `≥ 5 Hz` | 实机模拟联调实测双端 **`10.0 Hz`** |
 | 连续稳定性 | 通电连续运行 `≥ 30 min` | 待实物样机验证 |
@@ -83,27 +83,31 @@ flowchart LR
 基于 Arduino CLI 与 ESP32 开发板包 `3.3.12-cn`（目标板 `esp32:esp32:esp32`），采用无外部第三方库的模块化 C++ 头文件架构（入口 [ScaleFirmware.ino](firmware/ScaleFirmware/ScaleFirmware.ino)）：
 
 * **双数据源采样（[`AdcSampling.h`](firmware/ScaleFirmware/AdcSampling.h) · [`Esp32Ads1232Pins.h`](firmware/ScaleFirmware/Esp32Ads1232Pins.h)）**：
-  * 默认模式直接驱动 `ADS1232`（`GPIO34 DOUT` / `GPIO25 SCLK` / `GPIO26 PDWN`），读取有符号 24 位原始码，并识别 `timeout`、`missed_ready`、`data_line_fault` 三类硬件故障。
-  * `-Simulated` 模拟构建无需秤板即可每 ~100 ms 生成受控原始码，并开放 115200 波特串口指令（`raw <code>`、`zero`、`ref <grams>`、`cancel`、`status`），便于脱板联调 Android App。
-* **滤波与称重换算（[`Weighing.h`](firmware/ScaleFirmware/Weighing.h)）**：3 点中值滤波，兼容传感器正/反接线极性；内部以有符号毫克（`filtered_mg`）保留中间精度，超 `±10,000 g` 报告 `over_range`；故障、饱和或标定变更时自动清空滤波窗。
-* **两步标定与断电保存（[`Calibration.h`](firmware/ScaleFirmware/Calibration.h) · [`CalibrationNvs.h`](firmware/ScaleFirmware/CalibrationNvs.h)）**：每步先延时 500 ms 再采集连续 20 个样本，校验采样跨度（≤ 512 码）与两点码差（≥ 4096 码），仅在 NVS 写入成功后切换生效并递增修订号；实板与模拟模式使用独立 NVS 命名空间（`scale-cal` / `scale-sim-cal`），互不污染。
-* **BLE GATT 服务（[`ScaleBleService.cpp`](firmware/ScaleFirmware/ScaleBleService.cpp) · [`BleSession.h`](firmware/ScaleFirmware/BleSession.h)）**：广播 `Scale-XXXX`（模拟模式 `Scale-Sim-XXXX`），以 100 ms 周期调度重量 Notify（丢包跳帧不堆积），处理标定命令 Write-with-Response 与 Indicate 回执（含 3 s 确认超时断连保护）。
-* **编译期自检**：支持一键运行 **91 条 `static_assert`**（协议 30 / 采样 16 / 称重 26 / 标定 11 / BLE 8），直接对照跨端协议测试向量。
+  * 默认模式直接驱动 `ADS1232`（`GPIO34 DOUT` / `GPIO25 SCLK` / `GPIO26 PDWN`），首帧采用 **26-SCLK 内部零点自校准**，后续 25-SCLK 读取有符号 24 位原始码，并识别 `timeout`、`missed_ready`、`data_line_fault` 三类硬件故障。
+  * `-Simulated` 模拟构建无需秤板即可每 ~100 ms 生成受控原始码，并开放 115200 波特串口指令（`raw <code>`、`zero`、`ref <grams>`、`addref <grams>`、`tare`、`untare`、`mode <0|1|2>`、`cancel`、`status`），便于脱板联调 Android App。
+* **三档量程、复合滤波与温漂零点追踪（[`Weighing.h`](firmware/ScaleFirmware/Weighing.h)）**：内置 **自动多量程**（`0–3 kg @ 1 g` / `3–10 kg @ 5 g` 带 `3050 g / 2950 g` 迟滞）、**精密 `1 g`** 与 **标准 `5 g`** 三档；采用 **3 点中值 + 自适应 4/8 点均值（`>15 g` 阶跃瞬时清窗）+ 施密特显示迟滞**，支持开机 `±10% F.S` 自动归零、GB/T 7722 空载温漂零点追踪（`±0.45 g` 慢速追零，不吞 `≥ 1 g` 轻物）与毫克空间独立去皮/清皮。
+* **2–5 点分段标定与断电保存（[`Calibration.h`](firmware/ScaleFirmware/Calibration.h) · [`CalibrationNvs.h`](firmware/ScaleFirmware/CalibrationNvs.h)）**：先完成两点基础标定（每步延时 500 ms + 20 样本稳定校验），支持追加最多 5 点分段标定修正全量程非线性并持久化至 NVS；实板与模拟模式使用独立 NVS 命名空间（`scale-cal` / `scale-sim-cal`），互不污染。
+* **三步配料声光提示与板载外设（[`RecipeAlert.h`](firmware/ScaleFirmware/RecipeAlert.h) · [`ScalePeripherals.h`](firmware/ScaleFirmware/ScalePeripherals.h)）**：实现防重触发配料告警状态机（接近/达标/超目标触发不同蜂鸣与 LED 灯效），并完整驱动 V2.1 的 `SW1 (GPIO33)`（短按去皮 / 长按切档）、`D1 (GPIO32)`、`J4 (GPIO27)`、`GPIO35 BAT_ADC` 电量/电压采样与 5 分钟空闲休眠（`SW1` 唤醒）。
+* **BLE GATT 服务（[`ScaleBleService.cpp`](firmware/ScaleFirmware/ScaleBleService.cpp) · [`BleSession.h`](firmware/ScaleFirmware/BleSession.h)）**：广播 `Scale-XXXX`（模拟模式 `Scale-Sim-XXXX`），以 100 ms 周期调度重量 Notify，提供可选 **设备遥测（`76bdb860-...`）** 与 **硬件 ADC/零漂诊断（`76bdb861-...`）** 特征值，并处理标定、去皮、换挡与配料目标命令（含 3 s 确认超时断连保护）。
+* **编译期自检**：支持一键运行 **118 条 `static_assert`**（协议 49 / 采样 16 / 称重与配料 32 / 标定 13 / BLE 8），直接对照跨端协议测试向量。
 
 ### 3. Android 手机端（[`android/`](android/README.md)）
 
-轻量级原生 Kotlin 应用（包名 `org.analogcircuit.scale`，当前 `v0.1.1`，支持 **Android 8.0–15 / API 26–35**），不依赖重型第三方 UI 或 BLE 封装库：
+轻量级原生 Kotlin 应用（包名 `org.analogcircuit.scale`，支持 **Android 8.0–15 / API 26–35**），不依赖重型第三方 UI 或 BLE 封装库：
 
-* **设备发现与连接管理（[`ScaleBleClient.kt`](android/app/src/main/java/org/analogcircuit/scale/ScaleBleClient.kt)）**：按主服务 UUID 筛选周边电子秤并由用户手动选择；连接后自动发现服务、订阅重量 Notify 与标定 Indicate 并读取标定快照；前台断连时立即清空旧重量（避免误读过期数值），并在 10 s 窗口内自动重连同一设备。
-* **称重显示与两步标定界面（[`MainActivity.kt`](android/app/src/main/java/org/analogcircuit/scale/MainActivity.kt) · [`ScaleCalibration.kt`](android/app/src/main/java/org/analogcircuit/scale/ScaleCalibration.kt)）**：以 5 g 显示分度展示重量，明确区分真实采样与模拟采样来源，清晰提示“待标定 / 数据不可用 / 超出量程”；引导用户依次完成“采集空载”与“采集砝码并标定”并展示回执状态与修订号。
-* **跨端协议校验（[`ScaleProtocol.kt`](android/app/src/main/java/org/analogcircuit/scale/ScaleProtocol.kt)）**：与固件复用同一份 [v1-vectors.txt](tests/protocol/v1-vectors.txt) 测试向量，附带 9 项 JVM 单元测试（6 项标定状态回归 + 3 项协议编解码校验）。
+* **设备发现与连接稳健性（[`ScaleBleClient.kt`](android/app/src/main/java/org/analogcircuit/scale/ScaleBleClient.kt)）**：按主服务 UUID 筛选选秤并记忆上次设备一键重连；Android 8–11 扫描前自动检查定位开关并引导开启；优雅释放 `BluetoothGatt` 规避 `status=133`；`AndroidManifest.xml` 补齐 `configChanges` 防旋转/深色模式切换断连；前台断连立即清空旧读数并在 10 s 内自动重连。
+* **三档量程、实时波形、三步配料与 ADC 诊断（[`MainActivity.kt`](android/app/src/main/java/org/analogcircuit/scale/MainActivity.kt) · [`WeightChartView.kt`](android/app/src/main/java/org/analogcircuit/scale/WeightChartView.kt) · [`ScaleRecipe.kt`](android/app/src/main/java/org/analogcircuit/scale/ScaleRecipe.kt)）**：支持自动/1 g/5 g 三档切换、`g / kg` 切换、无线去皮/清皮与实时电量徽标；原生 `Canvas` 绘制近 30 s 滤波波形与峰/谷/均值/抖动 P-P 统计；内置三步配料预设与自定义配方联动板载声光提示；可展开查看实时原始 ADC 码、噪声峰峰值与温漂追踪补偿；标定面板带口令/长按保护（`1234`），支持 2–5 点分段标定。
+* **历史记录与 CSV 导出（[`ScaleHistoryStore.kt`](android/app/src/main/java/org/analogcircuit/scale/ScaleHistoryStore.kt)）**：原生 SQLite 保存带时间戳/档位/去皮标记的称重记录，一键分享导出 CSV。
+* **跨端协议校验（[`ScaleProtocol.kt`](android/app/src/main/java/org/analogcircuit/scale/ScaleProtocol.kt)）**：与固件复用同一份 [v1-vectors.txt](tests/protocol/v1-vectors.txt) 测试向量，附带 **13 项 JVM 单元测试**（7 项标定/控制状态回归 + 6 项协议/档位/配料/统计/CSV 校验）。
 
 ### 4. BLE 协议 v1（[`android/ble-protocol.md`](android/ble-protocol.md)）
 
-* 单主服务（`76bdb85c-...`）下设 3 个特征值，全部采用小端序二进制帧，拒绝版本号或长度不匹配的报文：
+* 单主服务（`76bdb85c-...`）下设 5 个特征值（后两项可选扩展完全向后兼容首版客户端），全部采用小端序二进制帧，拒绝版本号或长度不匹配的报文：
   * **重量通知（Notify，8 字节）**：版本 + 状态（有效 / 待标定 / 不可用 / 超量程）+ 单位 + 数据来源（ADS1232 / 模拟）+ `u16` 采样序号 + `i16` 有符号克重（`−10000` 至 `10000`）。
-  * **标定命令（Write with Response，6 字节）**：版本 + 操作码（采集空载 / 采集砝码 / 取消）+ `u16` 请求编号 + `u16` 砝码质量（g）。
+  * **标定与控制命令（Write with Response，6 字节）**：版本 + 操作码（`1` 空载 / `2` 砝码 / `3` 取消 / `4` 去皮·清皮 / `5` 切换档位 / `6` 追加分段点 / `7` 配料目标）+ `u16` 请求编号 + `u16` 参数。
   * **标定状态与回执（Read / Indicate，8 字节）**：版本 + 操作码 + 10 种细粒度结果码（正在采样 / 成功 / 未稳定 / 码差过小等）+ 状态标志位 + 请求编号 + `u16` 持久化修订号。
+  * **设备遥测（Read / Notify，8 字节，可选扩展）**：版本 + 电量 % + 电池毫伏 + 档位模式 + 当前生效分度（1/5 g）+ 状态位（去皮/低电/USB/稳定）+ 标定点数。
+  * **硬件诊断与配料状态（Read / Notify，12 字节，可选扩展）**：版本 + 诊断标志 + 窗口噪声峰峰值（codes）+ 有符号原始 ADC 码 + 温漂零点追踪补偿（mg）+ 板载配料告警状态。
 
 ---
 
@@ -122,7 +126,7 @@ pwsh -NoProfile -File ./firmware/build.ps1
 # 构建软件模拟固件（无需秤板即可联调 Android App）
 pwsh -NoProfile -File ./firmware/build.ps1 -Simulated
 
-# 运行全部 5 个模块共 91 条编译期 static_assert 自检
+# 运行全部 5 个模块共 118 条编译期 static_assert 自检
 pwsh -NoProfile -File ./firmware/build.ps1 -CheckProtocol -CheckSampling -CheckWeighing -CheckCalibration -CheckBle
 ```
 
@@ -155,8 +159,8 @@ python -B -X utf8 ./simulation/run.py --ngspice ./simulation/.tools/ngspice/bin/
 | --- | --- | --- |
 | PCB 规则与制造文件核对 | ✅ 已完成 | `V2.1` 严格 PCB DRC 连续两次 **0 项（`passed: true`）**，Gerber 四层铜皮/钻孔/天线净空区与飞针网表独立核对通过；见 [assembly.md](hardware/assembly.md) |
 | 前端稳定性与外围仿真 | ✅ 已完成 | `ngspice 41` + TI `INA333` 模型验证 `100 Ω` 稳定通过，复现 `47 Ω` 振荡；见 [simulation/README.md](simulation/README.md) |
-| 固件编译与协议/算法断言 | ✅ 已完成 | 实板与模拟固件均编译通过，91/91 `static_assert` 通过；见 [tests/README.md](tests/README.md) |
-| Android 构建与单元测试 | ✅ 已完成 | `v0.1.1` APK 构建通过，9/9 JVM 单元测试通过；见 [module-6.md](tests/android/module-6.md) |
+| 固件编译与协议/算法断言 | ✅ 已完成 | 实板与模拟固件均编译通过，118/118 `static_assert` 通过；见 [tests/README.md](tests/README.md) |
+| Android 构建与单元测试 | ✅ 已完成 | 调试 APK 构建通过，13/13 JVM 单元测试通过；见 [module-6.md](tests/android/module-6.md) |
 | 实机模拟联调（ESP32 + 手机） | ✅ 核心通过 | ESP32-D0WD-V3（`Scale-Sim-DC85`）+ 手机实测两步标定、±10 kg 边界、断电保存、自动重连，发包与显示刷新均达 **10.0 Hz**；见 [module-7.md](tests/integration/module-7.md) |
 | 实板 SMT 回板与实物称重验收 | ⏳ 进行中 | `V2.1` 4 层经济型 SMT 制板包已就绪；待下单贴片、手焊 6 颗接插件、逐级上电核对测试点与标准砝码实测验收 |
 
@@ -164,17 +168,15 @@ python -B -X utf8 ./simulation/run.py --ngspice ./simulation/.tools/ngspice/bin/
 
 ## 路线图（Roadmap）
 
-* **已完成（软件 v0.1 / 硬件 V2.1）**：
+* **已完成（软件 v0.2 / 硬件 V2.1）**：
   * [x] 100 × 80 mm **4 层**模拟前端 + 单节锂电池充放电自动切换（`TP4056 + Power-Path + TPS7A2030 3.0 V + GPIO35 电量采样 + MT3608`）PCB 及经济型 SMT 文件
-  * [x] ESP32 ADS1232 采样驱动 + 软件模拟采样源
-  * [x] 3 点中值滤波、双向 10 kg 量程换算与两步标定 NVS 持久化
-  * [x] BLE 协议 v1（10 Hz Notify + Indicate 回执）及跨端共用测试向量
-  * [x] 原生 Kotlin Android 客户端（扫描选秤、5 g 显示、无线两步标定、10 s 自动重连）
+  * [x] ESP32 ADS1232 采样驱动（含上电 26-SCLK 自校准）+ 软件模拟采样源
+  * [x] 三档量程切换（自动多量程 / 精密 1 g / 标准 5 g）、3 点中值 + 自适应 4/8 点均值 + 施密特迟滞滤波、开机自动归零、去皮及 2–5 点分段标定 NVS 持久化
+  * [x] V2.1 板载外设全接入：`SW1/D1/J4` 交互、`GPIO35` 电量/电压采样与 5 分钟空闲 Deep Sleep
+  * [x] BLE 协议 v1 + 遥测/控制扩展（10 Hz Notify + Indicate 回执 + 可选 Telemetry）及跨端共用测试向量
+  * [x] 原生 Kotlin Android 客户端（扫描选秤、记忆设备重连、三档切换、`g/kg`、去皮、电量显示、实时 30 s 滤波波形与抖动统计、三步智能配料声光助手、原始 ADC/零漂诊断、口令保护多点标定、SQLite 历史记录与 CSV 导出）
 * **后续迭代规划**：
   * [ ] `V2.1` 贴片回板、手焊 6 颗插件、测试点上电核对与标准砝码实测验收（数据归档至 `tests/`）
-  * [ ] 固件补齐外设与算法：`SW1/D1/J4` 驱动、开机自动归零/去皮、复合滤波+5 g 迟滞、26-SCLK 自校准、`GPIO35` 电量采样与 5 分钟空闲休眠
-  * [ ] Android 端补齐：`g / kg` 切换、无线去皮、标定入口保护、上次设备记忆重连、SQLite 历史记录与 CSV 导出
-  * [ ] 课程加分功能：三步分步配料状态机与声光提示（`recipe_alert`：LED + 蜂鸣器）、多点分段标定与误差修正
 
 ---
 

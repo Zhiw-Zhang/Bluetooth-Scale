@@ -23,17 +23,23 @@ import android.os.ParcelUuid
 import android.os.SystemClock
 import android.util.Log
 import org.analogcircuit.scale.ScaleProtocol.CalibrationOperation
+import org.analogcircuit.scale.ScaleProtocol.RangeMode
 import java.util.UUID
 
 internal enum class ScaleLink { IDLE, SCANNING, CHOOSING, CONNECTING, READY, RECONNECTING, LOST }
 
 internal data class FoundScale(val device: BluetoothDevice, val name: String)
+internal data class RememberedScale(val address: String, val name: String)
 
 // Owns GATT on the main thread. Binder callbacks hand off a copy of their payloads.
 @SuppressLint("MissingPermission")
 internal class ScaleBleClient(private val context: Context, private val changed: () -> Unit) {
-    private enum class GattStep { DISCOVER, WEIGHT_CCCD, RESULT_CCCD, SNAPSHOT, READY }
+    private enum class GattStep {
+        DISCOVER, WEIGHT_CCCD, RESULT_CCCD, TELEMETRY_CCCD, DIAGNOSTICS_CCCD,
+        SNAPSHOT, TELEMETRY_READ, DIAGNOSTICS_READ, READY,
+    }
 
+    private val prefs = context.getSharedPreferences("scale_ble_prefs", Context.MODE_PRIVATE)
     val adapter: BluetoothAdapter? = context.getSystemService(BluetoothManager::class.java)?.adapter
     val calibration = ScaleCalibration()
     val devices: List<FoundScale> get() = found.values.sortedWith(compareBy({ it.name }, { it.device.address }))
@@ -44,21 +50,45 @@ internal class ScaleBleClient(private val context: Context, private val changed:
         private set
     var weight: ScaleProtocol.WeightFrame? = null
         private set
+    var telemetry: ScaleProtocol.TelemetryFrame? = null
+        private set
+    var diagnostics: ScaleProtocol.DiagnosticsFrame? = null
+        private set
+    var rangeMode: RangeMode = RangeMode.AUTO_MULTI_INTERVAL
+        private set
+    var activeStepGrams: Int = 1
+        private set
     var notice: String? = null
         private set
 
     private val handler = Handler(Looper.getMainLooper())
     private val found = linkedMapOf<String, FoundScale>()
+    private val closingGatts = linkedSetOf<BluetoothGatt>()
     private var scanner: BluetoothLeScanner? = null
     private var scan: ScanCallback? = null
     private var selected: FoundScale? = null
     private var gatt: BluetoothGatt? = null
     private var step = GattStep.DISCOVER
     private var writeRequestId: Int? = null
+    private val queuedCommands = ArrayDeque<Pair<CalibrationOperation, Int>>()
     private var foreground = false
     private var disposed = false
     private var reconnect: ReconnectWindow? = null
     private var lastWeightAt = 0L
+
+    fun rememberedDevice(): RememberedScale? {
+        val address = prefs.getString("last_address", null) ?: return null
+        val name = prefs.getString("last_name", null) ?: "上次电子秤"
+        return RememberedScale(address, name)
+    }
+
+    fun connectRemembered(): Boolean {
+        val saved = rememberedDevice() ?: return false
+        val bt = adapter ?: return false
+        val device = bluetooth(null) { bt.getRemoteDevice(saved.address) } ?: return false
+        connect(FoundScale(device, saved.name))
+        return true
+    }
 
     fun setForeground(active: Boolean) {
         foreground = active
@@ -126,6 +156,7 @@ internal class ScaleBleClient(private val context: Context, private val changed:
         reconnect = null
         closeGatt()
         selected = device
+        prefs.edit().putString("last_address", device.device.address).putString("last_name", device.name).apply()
         calibration.selectNewDevice()
         openGatt()
     }
@@ -152,8 +183,37 @@ internal class ScaleBleClient(private val context: Context, private val changed:
     fun dispose() {
         disposed = true
         endScan()
-        closeGatt()
+        closeGatt(immediate = true)
         handler.removeCallbacksAndMessages(null)
+    }
+
+    fun selectRangeMode(mode: RangeMode) {
+        rangeMode = mode
+        activeStepGrams = ScaleProtocol.effectiveStepGrams(weight?.grams, mode, activeStepGrams)
+        changed()
+        if (canWrite) {
+            send(CalibrationOperation.SET_RANGE_MODE, mode.code)
+        }
+    }
+
+    fun tare(clear: Boolean = false) {
+        send(CalibrationOperation.TARE, if (clear) 1 else 0)
+    }
+
+    fun setRecipeTarget(targetGrams: Int) {
+        send(CalibrationOperation.SET_RECIPE_TARGET, targetGrams.coerceIn(0, 10_000))
+    }
+
+    fun tareAndSetRecipeTarget(targetGrams: Int) {
+        if (link != ScaleLink.READY) return
+        val clamped = targetGrams.coerceIn(0, 10_000)
+        if (canWrite) {
+            queuedCommands.addLast(CalibrationOperation.SET_RECIPE_TARGET to clamped)
+            send(CalibrationOperation.TARE, 0)
+        } else {
+            queuedCommands.addLast(CalibrationOperation.TARE to 0)
+            queuedCommands.addLast(CalibrationOperation.SET_RECIPE_TARGET to clamped)
+        }
     }
 
     fun send(operation: CalibrationOperation, grams: Int = 0) {
@@ -161,21 +221,24 @@ internal class ScaleBleClient(private val context: Context, private val changed:
         if (!canWrite) return
         val characteristic = active.getService(SERVICE)?.getCharacteristic(COMMAND)
         if (characteristic == null) {
-            fail(active, "标定指令特征值不可用")
+            fail(active, "指令特征值不可用")
             return
         }
         val request = calibration.begin(operation, grams) ?: return
         writeRequestId = request.id
         if (!writeCommand(active, characteristic, request.encode())) {
-            fail(active, "无法发送标定指令")
+            fail(active, "无法发送指令")
             return
         }
         changed()
+        val isInstant = operation == CalibrationOperation.TARE ||
+            operation == CalibrationOperation.SET_RANGE_MODE ||
+            operation == CalibrationOperation.SET_RECIPE_TARGET
         handler.postDelayed({
             if (gatt !== active) return@postDelayed
-            if (writeRequestId == request.id) fail(active, "标定指令写入超时")
-            else if (calibration.pending?.id == request.id) fail(active, "标定回执超时")
-        }, 13_000)
+            if (writeRequestId == request.id) fail(active, "指令写入超时")
+            else if (!isInstant && calibration.pending?.id == request.id) fail(active, "标定回执超时")
+        }, if (isInstant) 5_000L else 13_000L)
     }
 
     private fun addDevice(result: ScanResult) {
@@ -256,15 +319,37 @@ internal class ScaleBleClient(private val context: Context, private val changed:
         changed()
     }
 
-    private fun closeGatt() {
+    // Graceful close avoids synchronous disconnect()+close() triggering GATT status=133 on some Android/HarmonyOS stacks.
+    private fun closeGatt(immediate: Boolean = false) {
         val previous = gatt
         gatt = null
         weight = null
+        telemetry = null
+        diagnostics = null
         writeRequestId = null
+        queuedCommands.clear()
         handler.removeCallbacks(watchWeight)
         if (previous != null) {
-            bluetooth(Unit) { previous.disconnect() }
-            bluetooth(Unit) { previous.close() }
+            if (immediate) {
+                closingGatts.remove(previous)
+                bluetooth(Unit) { previous.disconnect() }
+                bluetooth(Unit) { previous.close() }
+            } else {
+                closingGatts.add(previous)
+                bluetooth(Unit) { previous.disconnect() }
+                handler.postDelayed({ finishClosingGatt(previous) }, 300L)
+            }
+        }
+        if (immediate) {
+            val leftovers = closingGatts.toList()
+            closingGatts.clear()
+            leftovers.forEach { g -> bluetooth(Unit) { g.close() } }
+        }
+    }
+
+    private fun finishClosingGatt(target: BluetoothGatt) {
+        if (closingGatts.remove(target)) {
+            bluetooth(Unit) { target.close() }
         }
     }
 
@@ -278,6 +363,12 @@ internal class ScaleBleClient(private val context: Context, private val changed:
     private val callbacks = object : BluetoothGattCallback() {
         override fun onConnectionStateChange(active: BluetoothGatt, status: Int, newState: Int) {
             handler.post {
+                if (active in closingGatts) {
+                    if (newState == BluetoothProfile.STATE_DISCONNECTED) {
+                        finishClosingGatt(active)
+                    }
+                    return@post
+                }
                 if (gatt !== active) return@post
                 Log.d(TAG, "connection ms=${now()} status=$status state=$newState")
                 if (status != BluetoothGatt.GATT_SUCCESS || newState == BluetoothProfile.STATE_DISCONNECTED) {
@@ -315,36 +406,60 @@ internal class ScaleBleClient(private val context: Context, private val changed:
                 val expected = when (step) {
                     GattStep.WEIGHT_CCCD -> WEIGHT
                     GattStep.RESULT_CCCD -> RESULT
+                    GattStep.TELEMETRY_CCCD -> TELEMETRY
+                    GattStep.DIAGNOSTICS_CCCD -> DIAGNOSTICS
                     else -> return@post
                 }
                 if (descriptor.characteristic.uuid != expected) return@post
                 if (status != BluetoothGatt.GATT_SUCCESS) {
+                    if (step == GattStep.TELEMETRY_CCCD) {
+                        subscribeDiagnosticsOrReadSnapshot(active)
+                        return@post
+                    }
+                    if (step == GattStep.DIAGNOSTICS_CCCD) {
+                        readCalibrationSnapshot(active)
+                        return@post
+                    }
                     fail(active, "蓝牙订阅失败（$status）")
                     return@post
                 }
-                val result = active.getService(SERVICE)?.getCharacteristic(RESULT)
+                val service = active.getService(SERVICE)
+                val result = service?.getCharacteristic(RESULT)
                 if (result == null) {
                     fail(active, "标定回执特征值不可用")
                     return@post
                 }
-                if (step == GattStep.WEIGHT_CCCD) {
-                    step = GattStep.RESULT_CCCD
-                    if (!subscribe(active, result, BluetoothGattDescriptor.ENABLE_INDICATION_VALUE)) fail(active, "无法订阅标定回执")
-                } else {
-                    step = GattStep.SNAPSHOT
-                    if (!bluetooth(false) { active.readCharacteristic(result) }) fail(active, "无法读取标定状态")
+                when (step) {
+                    GattStep.WEIGHT_CCCD -> {
+                        step = GattStep.RESULT_CCCD
+                        if (!subscribe(active, result, BluetoothGattDescriptor.ENABLE_INDICATION_VALUE)) fail(active, "无法订阅标定回执")
+                    }
+                    GattStep.RESULT_CCCD -> {
+                        val telem = service.getCharacteristic(TELEMETRY)
+                        if (telem != null && hasProperty(telem, BluetoothGattCharacteristic.PROPERTY_NOTIFY)) {
+                            step = GattStep.TELEMETRY_CCCD
+                            if (!subscribe(active, telem, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE)) {
+                                subscribeDiagnosticsOrReadSnapshot(active)
+                            }
+                        } else {
+                            subscribeDiagnosticsOrReadSnapshot(active)
+                        }
+                    }
+                    GattStep.TELEMETRY_CCCD -> subscribeDiagnosticsOrReadSnapshot(active)
+                    GattStep.DIAGNOSTICS_CCCD -> readCalibrationSnapshot(active)
+                    else -> Unit
                 }
             }
         }
 
         override fun onCharacteristicRead(
             active: BluetoothGatt, characteristic: BluetoothGattCharacteristic, value: ByteArray, status: Int,
-        ) = readSnapshot(active, characteristic.uuid, value.copyOf(), status)
+        ) = handleCharacteristicRead(active, characteristic.uuid, value.copyOf(), status)
 
         @Deprecated("Used for Android 8 through 12L")
         @Suppress("DEPRECATION")
         override fun onCharacteristicRead(active: BluetoothGatt, characteristic: BluetoothGattCharacteristic, status: Int) =
-            readSnapshot(active, characteristic.uuid, characteristic.value?.copyOf(), status)
+            handleCharacteristicRead(active, characteristic.uuid, characteristic.value?.copyOf(), status)
 
         override fun onCharacteristicChanged(
             active: BluetoothGatt, characteristic: BluetoothGattCharacteristic, value: ByteArray,
@@ -360,31 +475,103 @@ internal class ScaleBleClient(private val context: Context, private val changed:
             handler.post {
                 if (gatt !== active || characteristic.uuid != COMMAND || writeRequestId == null) return@post
                 writeRequestId = null
-                if (status == BluetoothGatt.GATT_SUCCESS) changed() else fail(active, "标定指令写入失败（$status）")
+                if (status == BluetoothGatt.GATT_SUCCESS) {
+                    changed()
+                    if (queuedCommands.isNotEmpty() && canWrite) {
+                        val (nextOp, nextArg) = queuedCommands.removeFirst()
+                        send(nextOp, nextArg)
+                    }
+                } else {
+                    queuedCommands.clear()
+                    fail(active, "指令写入失败（$status）")
+                }
             }
         }
     }
 
-    private fun readSnapshot(active: BluetoothGatt, uuid: UUID, bytes: ByteArray?, status: Int) {
-        handler.post {
-            if (gatt !== active || step != GattStep.SNAPSHOT || uuid != RESULT) return@post
-            val snapshot = bytes?.let(ScaleProtocol::decodeCalibrationResult)
-            if (status != BluetoothGatt.GATT_SUCCESS || snapshot == null || !calibration.applySnapshot(snapshot)) {
-                fail(active, "标定状态报文无效")
-                return@post
+    private fun subscribeDiagnosticsOrReadSnapshot(active: BluetoothGatt) {
+        val diag = active.getService(SERVICE)?.getCharacteristic(DIAGNOSTICS)
+        if (diag != null && hasProperty(diag, BluetoothGattCharacteristic.PROPERTY_NOTIFY)) {
+            step = GattStep.DIAGNOSTICS_CCCD
+            if (!subscribe(active, diag, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE)) {
+                readCalibrationSnapshot(active)
             }
-            val window = reconnect
-            if (window != null && window.remaining(now()) == 0L) {
-                fail(active, "自动重连超时")
-                return@post
-            }
-            step = GattStep.READY
-            reconnect = null
-            weight = null
-            link = ScaleLink.READY
-            Log.d(TAG, "calibration_snapshot saved=${snapshot.hasCalibration} revision=${snapshot.revision} zero=${snapshot.zeroCaptured}")
-            changed()
+        } else {
+            readCalibrationSnapshot(active)
         }
+    }
+
+    private fun readCalibrationSnapshot(active: BluetoothGatt) {
+        val result = active.getService(SERVICE)?.getCharacteristic(RESULT)
+        if (result == null) {
+            fail(active, "标定回执特征值不可用")
+            return
+        }
+        step = GattStep.SNAPSHOT
+        if (!bluetooth(false) { active.readCharacteristic(result) }) fail(active, "无法读取标定状态")
+    }
+
+    private fun handleCharacteristicRead(active: BluetoothGatt, uuid: UUID, bytes: ByteArray?, status: Int) {
+        handler.post {
+            if (gatt !== active) return@post
+            if (step == GattStep.SNAPSHOT && uuid == RESULT) {
+                val snapshot = bytes?.let(ScaleProtocol::decodeCalibrationResult)
+                if (status != BluetoothGatt.GATT_SUCCESS || snapshot == null || !calibration.applySnapshot(snapshot)) {
+                    fail(active, "标定状态报文无效")
+                    return@post
+                }
+                val telem = active.getService(SERVICE)?.getCharacteristic(TELEMETRY)
+                if (telem != null && hasProperty(telem, BluetoothGattCharacteristic.PROPERTY_READ)) {
+                    step = GattStep.TELEMETRY_READ
+                    if (!bluetooth(false) { active.readCharacteristic(telem) }) {
+                        finishReady(active, snapshot)
+                    }
+                } else {
+                    finishReady(active, snapshot)
+                }
+            } else if (step == GattStep.TELEMETRY_READ && uuid == TELEMETRY) {
+                if (status == BluetoothGatt.GATT_SUCCESS && bytes != null) {
+                    applyTelemetry(ScaleProtocol.decodeTelemetry(bytes))
+                }
+                val diag = active.getService(SERVICE)?.getCharacteristic(DIAGNOSTICS)
+                if (diag != null && hasProperty(diag, BluetoothGattCharacteristic.PROPERTY_READ)) {
+                    step = GattStep.DIAGNOSTICS_READ
+                    if (!bluetooth(false) { active.readCharacteristic(diag) }) {
+                        finishReady(active, null)
+                    }
+                } else {
+                    finishReady(active, null)
+                }
+            } else if (step == GattStep.DIAGNOSTICS_READ && uuid == DIAGNOSTICS) {
+                if (status == BluetoothGatt.GATT_SUCCESS && bytes != null) {
+                    diagnostics = ScaleProtocol.decodeDiagnostics(bytes)
+                }
+                finishReady(active, null)
+            }
+        }
+    }
+
+    private fun finishReady(active: BluetoothGatt, snapshot: ScaleProtocol.CalibrationResult?) {
+        val window = reconnect
+        if (window != null && window.remaining(now()) == 0L) {
+            fail(active, "自动重连超时")
+            return
+        }
+        step = GattStep.READY
+        reconnect = null
+        weight = null
+        link = ScaleLink.READY
+        if (snapshot != null) {
+            Log.d(TAG, "calibration_snapshot saved=${snapshot.hasCalibration} revision=${snapshot.revision} zero=${snapshot.zeroCaptured}")
+        }
+        changed()
+    }
+
+    private fun applyTelemetry(frame: ScaleProtocol.TelemetryFrame?) {
+        if (frame == null) return
+        telemetry = frame
+        rangeMode = frame.rangeMode
+        activeStepGrams = frame.activeStepGrams
     }
 
     private fun receive(active: BluetoothGatt, uuid: UUID, bytes: ByteArray) {
@@ -395,6 +582,11 @@ internal class ScaleBleClient(private val context: Context, private val changed:
                     val frame = ScaleProtocol.decodeWeight(bytes) ?: return@post
                     lastWeightAt = now()
                     weight = frame
+                    if (telemetry == null) {
+                        activeStepGrams = ScaleProtocol.effectiveStepGrams(frame.grams, rangeMode, activeStepGrams)
+                    } else if (rangeMode == RangeMode.AUTO_MULTI_INTERVAL) {
+                        activeStepGrams = ScaleProtocol.effectiveStepGrams(frame.grams, rangeMode, activeStepGrams)
+                    }
                     handler.removeCallbacks(watchWeight)
                     handler.postDelayed(watchWeight, 1000)
                     Log.d(TAG, "weight_frame ms=$lastWeightAt seq=${frame.sampleSequence} status=${frame.status.code}")
@@ -406,6 +598,14 @@ internal class ScaleBleClient(private val context: Context, private val changed:
                         Log.d(TAG, "calibration_result id=${result.requestId} operation=${result.operation} status=${result.status} revision=${result.revision}")
                         changed()
                     }
+                }
+                TELEMETRY -> {
+                    applyTelemetry(ScaleProtocol.decodeTelemetry(bytes))
+                    changed()
+                }
+                DIAGNOSTICS -> {
+                    diagnostics = ScaleProtocol.decodeDiagnostics(bytes)
+                    changed()
                 }
             }
         }
@@ -457,6 +657,8 @@ internal class ScaleBleClient(private val context: Context, private val changed:
         val WEIGHT: UUID = UUID.fromString(ScaleProtocol.WEIGHT_UUID)
         val COMMAND: UUID = UUID.fromString(ScaleProtocol.CALIBRATION_COMMAND_UUID)
         val RESULT: UUID = UUID.fromString(ScaleProtocol.CALIBRATION_RESULT_UUID)
+        val TELEMETRY: UUID = UUID.fromString(ScaleProtocol.TELEMETRY_UUID)
+        val DIAGNOSTICS: UUID = UUID.fromString(ScaleProtocol.DIAGNOSTICS_UUID)
         val CCCD: UUID = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
     }
 }

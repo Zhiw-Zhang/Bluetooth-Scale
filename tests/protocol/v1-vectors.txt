@@ -17,15 +17,26 @@ reject-weight valid-below-range 010001000000efd8
 reject-weight valid-negative-20000 010001000000e0b1
 reject-weight valid-int16-min 0100010000000080
 reject-weight short-weight 01000100000000
-# command fields: operation request-id reference-grams
+# command fields: operation request-id parameter
 command capture-zero 010101010000 1 257 0
 command capture-reference 01020201e803 2 258 1000
 command cancel 010303010000 3 259 0
 command max-reference 0102ffff1027 2 65535 10000
-reject-command unknown-operation 010401000000
+command tare-current 010404010000 4 260 0
+command clear-tare 010405010100 4 261 1
+command set-range-precision 010506010100 5 262 1
+command set-range-auto 010507010200 5 263 2
+command add-cal-point 01060801f401 6 264 500
+command set-recipe-target 01070901c800 7 265 200
+command clear-recipe-target 01070a010000 7 266 0
+reject-command unknown-operation 010f01000000
 reject-command zero-reference 010202010000
 reject-command reference-over-range 010202011127
 reject-command zero-command-with-mass 010101010100
+reject-command invalid-tare-arg 010401000200
+reject-command invalid-range-mode 010501000300
+reject-command zero-add-cal-point 010601000000
+reject-command recipe-target-over-range 010701001127
 reject-command short-command 01010101
 reject-command zero-request-id 010300000000
 # result fields: operation status zero-captured has-calibration request-id revision
@@ -39,7 +50,24 @@ result canceled 0103090203010100 3 9 0 1 259 1
 reject-result snapshot-with-request 0100000001000000
 reject-result reserved-flag 0100008000000000
 reject-result future-version 0200000000000000
+# telemetry fields: battery-percent battery-mv range-mode active-step-g flags cal-points
+telemetry normal-auto 01550a0f02010903 85 3850 2 1 9 3
+telemetry usb-precision 01642a1201010c05 100 4650 1 1 12 5
+telemetry low-battery 010c020d00050202 12 3330 0 5 2 2
+telemetry simulated-unknown 01ff000002010002 255 0 2 1 0 2
+reject-telemetry future-version 02550a0f02010903
+reject-telemetry invalid-range-mode 01550a0f03010903
+reject-telemetry invalid-step 01550a0f02020903
+reject-telemetry short-telemetry 01550a0f020109
+# diagnostics fields: flags noise-pp-codes raw-code zero-track-mg recipe-state
+diagnostics idle-zero-track 0103120040e201006aff0000 3 18 123456 -150 0
+diagnostics recipe-reached 01030001b03cffff2c010300 3 256 -50000 300 3
+reject-diagnostics future-version 0203120040e201006aff0000
+reject-diagnostics invalid-recipe-state 0103120040e201006aff0500
+reject-diagnostics short-diagnostics 0103120040e201006aff00
 uuid service 76bdb85c-afd6-4aa4-bd08-1acf3b121c96
 uuid weight 76bdb85d-afd6-4aa4-bd08-1acf3b121c96
 uuid calibration-command 76bdb85e-afd6-4aa4-bd08-1acf3b121c96
 uuid calibration-result 76bdb85f-afd6-4aa4-bd08-1acf3b121c96
+uuid telemetry 76bdb860-afd6-4aa4-bd08-1acf3b121c96
+uuid diagnostics 76bdb861-afd6-4aa4-bd08-1acf3b121c96

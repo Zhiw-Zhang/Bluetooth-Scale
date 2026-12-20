@@ -47,7 +47,7 @@ struct FakePins {
     if (pulses == 0) {
       return highBeforeFirstClock || level;
     }
-    if (pulses == 25) {
+    if (pulses >= 25) {
       return forceHighAfterRead;
     }
     return ((word >> (24 - pulses)) & 1U) != 0;
@@ -58,7 +58,7 @@ struct FakePins {
     readDelays = 0;
   }
   constexpr void endRead() {
-    if (pulses == 25) {
+    if (pulses >= 25) {
       level = forceHighAfterRead;
     }
     reading = false;
@@ -103,7 +103,7 @@ constexpr bool transferWord(uint32_t word, int32_t expected) {
   return rig.update(419, true) == SampleStatus::Waiting &&
          rig.update(420, false) == SampleStatus::Ready &&
          rig.sample.code == expected && rig.sample.capturedAtMs == 420 &&
-         rig.pins.pulses == 25 && rig.pins.readDelays == 50 &&
+         rig.pins.pulses == 26 && rig.pins.readDelays == 52 &&
          !rig.pins.clockHigh && !rig.pins.reading &&
          rig.adc.poll(421, rig.sample) == SampleStatus::Waiting;
 }
@@ -111,16 +111,16 @@ constexpr bool transferWord(uint32_t word, int32_t expected) {
 constexpr bool firstTimeoutRecovers() {
   Rig rig;
   rig.start();
-  if (rig.update(619, true) != SampleStatus::Waiting ||
-      rig.update(620, true) != SampleStatus::Timeout ||
+  if (rig.update(919, true) != SampleStatus::Waiting ||
+      rig.update(920, true) != SampleStatus::Timeout ||
       rig.sample.code != 707 || rig.pins.powerLevels[4] ||
-      rig.update(639, true) != SampleStatus::Waiting || rig.pins.powerChanges != 5) {
+      rig.update(939, true) != SampleStatus::Waiting || rig.pins.powerChanges != 5) {
     return false;
   }
-  rig.update(640, true);
-  rig.update(1039, true);
+  rig.update(940, true);
+  rig.update(1339, true);
   rig.pins.word = 123;
-  return rig.update(1040, false) == SampleStatus::Ready && rig.sample.code == 123;
+  return rig.update(1340, false) == SampleStatus::Ready && rig.sample.code == 123;
 }
 
 constexpr bool continuousReadNeedsNoReset() {
@@ -128,13 +128,13 @@ constexpr bool continuousReadNeedsNoReset() {
   rig.start();
   rig.update(419, true);
   rig.pins.word = 12;
-  if (rig.update(420, false) != SampleStatus::Ready || rig.sample.code != 12) {
+  if (rig.update(420, false) != SampleStatus::Ready || rig.sample.code != 12 || rig.pins.pulses != 26) {
     return false;
   }
   rig.update(519, true);
   rig.pins.word = 0xfffffe;
   return rig.update(520, false) == SampleStatus::Ready && rig.sample.code == -2 &&
-         rig.sample.capturedAtMs == 520 && rig.pins.powerChanges == 4;
+         rig.sample.capturedAtMs == 520 && rig.pins.powerChanges == 4 && rig.pins.pulses == 25;
 }
 
 constexpr bool continuousTimeoutRecovers() {
@@ -157,7 +157,7 @@ constexpr bool startupStuckLowIsNotAZeroSample() {
   Rig rig;
   rig.start();
   return rig.update(419, false) == SampleStatus::Waiting &&
-         rig.update(620, false) == SampleStatus::Timeout &&
+         rig.update(920, false) == SampleStatus::Timeout &&
          rig.pins.pulses == 0 && rig.sample.code == 707;
 }
 

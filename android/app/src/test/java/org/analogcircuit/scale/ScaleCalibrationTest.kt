@@ -86,6 +86,31 @@ class ScaleCalibrationTest {
     }
 
     @Test
+    fun instantTareRangeModeAndMultiPointAddWorkCleanly() {
+        val calibration = ScaleCalibration()
+        // Cannot add piecewise calibration point before base calibration exists
+        assertNull(calibration.begin(ADD_CALIBRATION_POINT, 2000))
+        // Instant commands do not block pending calibration
+        val modeReq = requireNotNull(calibration.begin(SET_RANGE_MODE, 1))
+        assertNull(calibration.pending)
+        assertArrayEquals(byteArrayOf(1, 5, 1, 0, 1, 0), modeReq.encode())
+        val tareReq = requireNotNull(calibration.begin(TARE, 0))
+        assertNull(calibration.pending)
+        assertArrayEquals(byteArrayOf(1, 4, 2, 0, 0, 0), tareReq.encode())
+        val recipeReq = requireNotNull(calibration.begin(SET_RECIPE_TARGET, 200))
+        assertNull(calibration.pending)
+        assertArrayEquals(byteArrayOf(1, 7, 3, 0, 0xc8.toByte(), 0), recipeReq.encode())
+
+        // After base calibration exists, ADD_CALIBRATION_POINT succeeds
+        assertTrue(calibration.applySnapshot(CalibrationResult(NONE, IDLE, false, true, 0, 2)))
+        val addPt = requireNotNull(calibration.begin(ADD_CALIBRATION_POINT, 3000))
+        assertEquals(addPt, calibration.pending)
+        assertTrue(calibration.applyResult(addPt.reply(SUCCEEDED, saved = true, revision = 3)))
+        assertEquals(3, calibration.revision)
+        assertNull(calibration.pending)
+    }
+
+    @Test
     fun reconnectAttemptsShareOneTenSecondDeadline() {
         val window = ReconnectWindow(75_000)
         assertEquals(10_000L, window.remaining(75_000))

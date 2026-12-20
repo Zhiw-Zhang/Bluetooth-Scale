@@ -28,16 +28,37 @@ internal class ScaleCalibration {
     private var requestId = 0
 
     fun begin(operation: CalibrationOperation, grams: Int = 0): CalibrationRequest? {
-        if (operation == CalibrationOperation.NONE || (pending != null && operation != CalibrationOperation.CANCEL)) {
+        if (operation == CalibrationOperation.NONE) return null
+        val instantOp = operation == CalibrationOperation.TARE ||
+            operation == CalibrationOperation.SET_RANGE_MODE ||
+            operation == CalibrationOperation.SET_RECIPE_TARGET
+        if (pending != null && operation != CalibrationOperation.CANCEL && !instantOp) {
             return null
         }
-        if (operation == CalibrationOperation.CAPTURE_REFERENCE && (!zeroCaptured || grams !in 1..10_000)) {
-            return null
+        when (operation) {
+            CalibrationOperation.CAPTURE_REFERENCE ->
+                if (!zeroCaptured || grams !in 1..10_000) return null
+            CalibrationOperation.ADD_CALIBRATION_POINT ->
+                if (!hasCalibration || grams !in 1..10_000) return null
+            CalibrationOperation.TARE ->
+                if (grams !in 0..1) return null
+            CalibrationOperation.SET_RANGE_MODE ->
+                if (grams !in 0..2) return null
+            CalibrationOperation.SET_RECIPE_TARGET ->
+                if (grams !in 0..10_000) return null
+            CalibrationOperation.CAPTURE_ZERO, CalibrationOperation.CANCEL ->
+                if (grams != 0) return null
+            CalibrationOperation.NONE -> return null
         }
-        if (operation != CalibrationOperation.CAPTURE_REFERENCE && grams != 0) return null
         requestId = requestId % 65535 + 1
-        clearFeedback()
-        return CalibrationRequest(operation, requestId, grams).also { pending = it }
+        if (!instantOp) {
+            clearFeedback()
+        }
+        val req = CalibrationRequest(operation, requestId, grams)
+        if (!instantOp) {
+            pending = req
+        }
+        return req
     }
 
     fun clearFeedback() {
@@ -54,6 +75,15 @@ internal class ScaleCalibration {
     }
 
     fun applyResult(incoming: CalibrationResult): Boolean {
+        if (incoming.operation == CalibrationOperation.TARE ||
+            incoming.operation == CalibrationOperation.SET_RANGE_MODE ||
+            incoming.operation == CalibrationOperation.SET_RECIPE_TARGET
+        ) {
+            zeroCaptured = incoming.zeroCaptured
+            hasCalibration = incoming.hasCalibration
+            revision = incoming.revision
+            return true
+        }
         val request = pending ?: return false
         if (incoming.requestId != request.id || incoming.operation != request.operation) return false
         zeroCaptured = incoming.zeroCaptured
