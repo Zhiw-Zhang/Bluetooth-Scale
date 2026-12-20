@@ -2,15 +2,15 @@
 
 [中文](README.md) · [Hardware](hardware/README.md) · [Simulation](simulation/README.md) · [ESP32 Firmware](firmware/README.md) · [Android App](android/README.md) · [BLE Protocol](android/ble-protocol.md) · [Tests](tests/README.md)
 
-![Hardware](https://img.shields.io/badge/Hardware-PCB%20V1.5.1%20%282--Layer%20100%C3%9780mm%29-2ea44f)
+![Hardware](https://img.shields.io/badge/Hardware-PCB%20V2.0%20%284--Layer%20SMT%20%2B%20Li--ion%29-2ea44f)
 ![Frontend](https://img.shields.io/badge/Frontend-INA333%20%2B%20ADS1232%2024--bit-0969da)
 ![Firmware](https://img.shields.io/badge/Firmware-ESP32%20%28Arduino%203.3.12--cn%29-E7352C)
 ![Android](https://img.shields.io/badge/Android-Kotlin%20v0.1.1%20%28API%2026--35%29-3DDC84)
 ![Protocol](https://img.shields.io/badge/BLE%20Protocol-v1%20%2810%20Hz%20Notify%29-6f42c1)
 
-A full-stack **Bluetooth digital scale** built as an analog electronics coursework project and documented for reproducible builds. The repository includes the **2-layer EasyEDA Pro PCB**, **ngspice front-end stability simulations**, **ESP32 firmware**, a **native Kotlin Android app**, and a shared **binary BLE protocol with cross-platform test vectors**.
+A full-stack **Bluetooth digital scale** built as an analog electronics coursework project and documented for reproducible builds. The repository includes the **4-layer EasyEDA Pro PCB (Li-ion rechargeable + JLCPCB Economic SMT)**, **ngspice front-end stability simulations**, **ESP32 firmware**, a **native Kotlin Android app**, and a shared **binary BLE protocol with cross-platform test vectors**.
 
-The design targets a **0–10 kg range with 5 g display increments** (physical accuracy, repeatability, and drift are pending bench verification on assembled hardware), prioritizing an inspectable discrete analog front end, hand-solderable packages, and end-to-end software-simulated bring-up before hardware assembly.
+The design targets a **0–10 kg range with 5 g display increments** (physical accuracy, repeatability, and drift are pending bench verification on assembled V2.0 hardware), prioritizing an inspectable discrete analog front end, low-noise analog/digital supply separation, and end-to-end software-simulated bring-up before hardware assembly.
 
 ---
 
@@ -27,32 +27,37 @@ The design targets a **0–10 kg range with 5 g display increments** (physical a
 
 ## System Architecture
 
-The measurement path is **ratiometric**: load-cell excitation and the `ADS1232` reference voltage share the same regulated analog `3.3 V` rail (`3V3_A`), canceling slow supply drift. Analog `3V3_A` and the ESP32 digital `3.3 V` (`3V3_D`) remain isolated and share ground only.
+The measurement path is **ratiometric**: load-cell excitation and the `ADS1232` reference voltage share the same low-noise regulated analog `3.3 V` rail (`3V3_A`) tapped ahead of the boost stage to avoid switching ripple, while an independent digital `3.3 V` rail (`3V3_D`) powers the ADC digital side over a solid `Inner1` ground reference plane.
 
 ```mermaid
 flowchart LR
-    subgraph Power["Power & Protection"]
-        J1["J1 USB-C 5V"] --> U5["U5 TPS2553D (Current Limit / Rev Protection)"]
-        J2["J2 Optional 5V Battery"] --> JP1["JP1 Power Select"]
-        U5 --> JP1
-        JP1 -->|"5V_SYS"| U4["U4 TPS7A2033 (Analog LDO 3V3_A)"]
-        JP1 -->|"JP2 Jumper"| ESP5V["ESP32 5V Input"]
+    subgraph Power["Li-ion Charging, Power-Path & Supply Separation"]
+        J1["J1 USB-C 5V"] --> U5["U5 TP4056 (~545 mA Charge)"]
+        U5 <--> JBAT["J_BAT PH2.0 3.7V Li-ion"]
+        J1 --> PP["Power-Path Auto-Switch (Q2 SI2301 + D3 SS34)"]
+        JBAT --> PP
+        PP --> SW["SW_PWR Master Switch"]
+        SW -->|"VSYS_SW (Clean Pre-Boost)"| U4["U4 TPS7A2033 (Analog LDO 3V3_A)"]
+        SW --> U6["U6 MT3608 Boost (5V_SYS ~5.31V)"]
+        U6 --> U7["U7 AMS1117-3.3 (Isolated Digital 3V3_D)"]
+        U6 -->|"D5 SS34 Anti-Backfeed"| ESP5V["ESP32 5V Input (~5.0V)"]
     end
 
     subgraph Analog["Ratiometric Analog Front End"]
-        LC["4-Wire Full-Bridge Load Cell (E+ / E- / S- / S+)"] -->|"R1/R2 100Ω + C1"| INA["U1 INA333 (R3=1kΩ 0.1%, G≈101)"]
+        LC["4-Wire Full-Bridge Load Cell (XH2.54-4P)"] -->|"R1/R2 100Ω + C1 + C23/C24 1nF"| INA["U1 INA333 (R3=1kΩ 0.1%, G≈101)"]
         REF["U3 REF3012 (VBIAS ≈ 1.25V)"] --> INA
         INA -->|"R4/R5 100Ω + C2 100nF"| ADC["U2 ADS1232 24-bit ADC (CH1 / G=1 / 10 SPS)"]
     end
 
     subgraph Digital["MCU, Peripherals & Mobile App"]
-        ADC <-->|"GPIO34 DOUT / GPIO25 SCLK / GPIO26 PDWN"| ESP["Plug-in ESP32 Dev Board (J3/J5 + 3V3_D Return)"]
+        ADC <-->|"R22–R24 1kΩ · GPIO34/25/26"| ESP["Plug-in ESP32 Dev Board (J3/J5 · Flash w/ SW_PWR OFF)"]
         IO["SW1 Tare · D1 LED · J4 5V Buzzer Driver"] <--> ESP
         ESP <-->|"BLE 4.2 GATT v1 (10Hz Notify + Indicate)"| APP["Native Kotlin Android App (Live Weight · 2-Step Cal · Reconnect)"]
     end
 
     U4 -.->|"3V3_A Excitation & REFP"| LC
     U4 -.->|"3V3_A"| ADC
+    U7 -.->|"3V3_D"| ADC
 ```
 
 ---
@@ -61,13 +66,14 @@ flowchart LR
 
 ### 1. Hardware PCB & Circuit Simulation ([`hardware/`](hardware/README.md) · [`simulation/`](simulation/README.md))
 
-* **PCB Summary**: `100 × 80 mm` 2-layer board (within standard free-prototype dimensions), 45 populated parts, 20 tented vias, 79 distinct drilled features. All ICs use leaded packages (no QFN/DFN/BGA) and passives are predominantly 0805 for hand assembly.
-* **Signal Chain & Testability**:
-  * `INA333` instrumentation amplifier (`R3 = 1 kΩ ±0.1%`, `G ≈ 101`) biased at `~1.25 V` by `REF3012`, followed by `R4/R5 = 100 Ω ±0.1%` and `C2 = 100 nF` RC filtering into `ADS1232` (internal oscillator, channel 1, gain 1, 10 SPS).
-  * Dual `1×19` (`2.54 mm` pitch, `25.40 mm` row spacing) sockets for an external ESP32 dev board with a dual-sided copper keep-out under the RF antenna, plus six test points (`TP1 GND`, `TP2 5V_SYS`, `TP3 3V3_A`, `TP4 VBIAS`, `TP5 AMP_OUT`, `TP6 3V3_D`).
+* **PCB Summary (V2.0)**: `100 × 80 mm` **4-layer board** (within free 1–4 layer prototype dimensions), 74 populated parts, 44 connected nets, 90 vias, and 147 distinct drilled features (18,375 holes/m²). All SMD parts are top-side only and optimized for **JLCPCB Economic SMT** (59 Basic Parts across 19 lines + 9 Extended Parts across 8+1 lines), leaving only 6 keyed/header THT connectors for quick hand soldering.
+* **Power, Signal Chain & Testability**:
+  * **Charging & Supply Separation**: `TP4056` (~545 mA charge) + `SI2301/SS34` Power-Path auto-switch + `SW_PWR` master switch; low-noise `TPS7A2033` (`3V3_A`) taps clean pre-boost `VSYS_SW`, while `MT3608` (`5.31 V`) supplies the digital side (`AMS1117-3.3` `3V3_D`, anti-backfeed `D5 SS34` `ESP_V5`, and `J4` buzzer). Disconnected `J3.19` + `R22–R24 (1 kΩ)` enable no-unplug USB flashing by simply flipping `SW_PWR = OFF`.
+  * **Analog Front End**: `C23/C24 (1 nF)` EMI capacitors + `INA333` (`R3 = 1 kΩ ±0.1%`, `G ≈ 101`) biased at `~1.25 V` by `REF3012`, followed by `R4/R5 = 100 Ω` and `C2 = 100 nF` RC filtering into `ADS1232` (internal oscillator, channel 1, gain 1, 10 SPS).
+  * **Interfaces**: Dual `1×19` (`2.54 mm` pitch, `25.40 mm` row spacing) sockets for an external ESP32 dev board with 4-layer zero-copper RF keep-out, keyed XH2.54/PH2.0 connectors, plus six test points (`TP1 GND`, `TP2 5V_SYS`, `TP3 3V3_A`, `TP4 VBIAS`, `TP5 AMP_OUT`, `TP6 3V3_D`).
 * **Revision Tracking**:
-  * **Fabricated First Prototype (Git tag `v1.5`)**: `2026-12-07 11:15` Gerber package (`SW1` contact fix included, SHA-256 `01fbe49c...`), ordered for fabrication.
-  * **Current Workspace (`V1.5.1`)**: Incorporates the `2026-12-16` ground-via clearance moves, `3V3_D` return-path reroute, and unified silkscreen. Passes strict PCB DRC with 0 violations (only the expected floating `U5.4` open-drain `FAULT` schematic warning). Earlier snapshots are archived via Git tags (`v1.3`–`v1.5.1`); see [hardware/CHANGELOG.md](hardware/CHANGELOG.md).
+  * **Current Workspace (`V2.0`, 2026-12-20)**: 4-layer Li-ion rechargeable & JLCPCB Economic SMT edition (Gerber SHA-256 `177a4f87...`). Verified with 0 schematic ERC errors, 0 PCB DRC clearance/connection/keep-out violations, and 0 pad-net diffs across all 74 components / 242 pads.
+  * **Legacy 2-Layer Snapshots (`v1.3`–`v1.5.1`)**: Earlier hand-soldered 2-layer revisions (including fabricated prototype `v1.5`) remain archived via Git tags; see [hardware/CHANGELOG.md](hardware/CHANGELOG.md).
 * **ngspice Verification**: Standalone `ngspice 41` runs with the TI `INA333` SPICE model reproduced sustained oscillation with `47 Ω` at `R4/R5` and confirmed stability with `100 Ω` (adopted in V1.5+), alongside power-switching, buzzer, LED, and tare-button checks.
 
 ### 2. ESP32 Firmware ([`firmware/`](firmware/README.md))
