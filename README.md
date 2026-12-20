@@ -1,59 +1,197 @@
-# 模电课程项目 · 蓝牙电子秤
+# 蓝牙电子秤（BLE Scale）
 
-[English](README.en.md) · [打板与接线](hardware/README.md) · [编译与测试](#编译与测试)
+[English](README.en.md) · [硬件与接线](hardware/README.md) · [电路仿真](simulation/README.md) · [ESP32 固件](firmware/README.md) · [Android 客户端](android/README.md) · [BLE 协议](android/ble-protocol.md) · [验收测试](tests/README.md)
 
-蓝牙电子秤，10 kg 量程 / 5 g 分度（设计目标，未经实物测量验证）。方案为全桥称重传感器 + INA333 仪表放大 + ADS1232 24 位 ADC + 外接 ESP32 开发板。首版 Android App 的交付目标为 BLE 实时重量显示与两步标定。
+![Hardware](https://img.shields.io/badge/Hardware-PCB%20V1.5.1%20%282--Layer%20100%C3%9780mm%29-2ea44f)
+![Frontend](https://img.shields.io/badge/Frontend-INA333%20%2B%20ADS1232%2024--bit-0969da)
+![Firmware](https://img.shields.io/badge/Firmware-ESP32%20%28Arduino%203.3.12--cn%29-E7352C)
+![Android](https://img.shields.io/badge/Android-Kotlin%20v0.1.1%20%28API%2026--35%29-3DDC84)
+![Protocol](https://img.shields.io/badge/BLE%20Protocol-v1%20%2810%20Hz%20Notify%29-6f42c1)
 
-## 版本对照
+一套面向模拟电子技术课程与开源复刻的全栈**蓝牙电子秤**项目，覆盖 **2 层 PCB 硬件设计（嘉立创 EDA 专业版）**、**ngspice 前端稳定性仿真**、**ESP32 嵌入式固件**、**原生 Kotlin Android 客户端**，以及两端共享的 **BLE 二进制协议与跨端测试向量**。
 
-当前硬件为 **V1.5.1 打样版**，采用 USB-C 供电，R4、R5 为 100 Ω。打板前核对 ESP32 实物排距和方向。历史工程和制造文件见[硬件版本记录](hardware/CHANGELOG.md)。
+项目以 **0–10 kg 量程 / 5 g 显示分度** 为设计目标（实物称重精度待首板焊接与砝码标定实测验证），强调独立模拟前端可分析性、手工焊接友好性，以及通过软件模拟采样实现的无硬件提前联调能力。
 
-| 文件 | 内容 |
-| --- | --- |
-| [V1.5.1 嘉立创工程](hardware/BLE_Scale.eprj2) | 原理图和 100 × 80 mm 双层 PCB |
-| [V1.5.1 制板文件](hardware/fabrication/BLE_Scale_V1.5.1_Gerber.zip) | 板面丝印 BLE SCALE V1.5.1 |
-| [硬件与接线](hardware/README.md) | 直插对位、跳帽和测试点 |
-| [功能仿真](simulation/README.md) | 可复跑网表、模型和结果 |
+---
 
-## 目录地图
+## 核心设计指标
 
-| 目录 | 职责 |
-| --- | --- |
-| [hardware/](hardware/README.md) | V1.5.1 打样工程、直插对位、接线与上电核对 |
-| [课程任务书](docs/course/蓝牙电子秤.docx)、[课程 PPT](docs/course/7蓝牙电子秤.pptx) | 老师下发的课程任务书与课程 PPT，保持原件不改名 |
-| [docs/project-plan.md](docs/project-plan.md) | 三人团队的三周排期、模块划分、验收指标 |
-| [firmware/](firmware/README.md) | ESP32 工程和构建入口 |
-| [android/](android/README.md) | Android 工程、构建入口和 BLE 协议 |
-| [tests/](tests/README.md) | 标定原始码值、逐点误差、重复性与稳定性数据 |
-| [references/](references/README.md) | 跨项目共用的设备资料；`esp32/` 是开发板接线对照与烧录入口 |
-| `归档/` | Git 忽略目录（`.gitignore` 第 1 行），仅本机可见，不随仓库分发，内有 `归档/README.md` 说明各子目录来历 |
+| 指标 | 设计目标 | 当前验证状态 |
+| --- | --- | --- |
+| 称重范围 / 显示分度 | `0–10 kg` / `5 g`（协议内精度 `1 g`，内部滤波精度 `1 mg`） | 软件换算与模拟联调通过；实物待测 |
+| 精度 / 重复性 / 偏载 | 基本误差 `±5 g`（±1d）、重复性 `≤ 2.5 g`、偏载 `≤ 10 g` | 待首板焊接后用标准砝码实测 |
+| 无线通信与刷新率 | BLE 4.2 发包 `10 Hz` / 手机显示刷新 `≥ 5 Hz` | 实机模拟联调实测双端 **`10.0 Hz`** |
+| 连续稳定性 | 通电连续运行 `≥ 30 min` | 待实物样机验证 |
+
+---
+
+## 系统架构
+
+系统采用**比率测量（Ratiometric）**思路：称重电桥激励与 `ADS1232` 参考电压共用同一路模拟 `3.3 V`（`3V3_A`），抵消电源缓慢漂移对增益的影响；模拟电源与 ESP32 数字 `3.3 V`（`3V3_D`）分开供电、单点共地。
+
+```mermaid
+flowchart LR
+    subgraph Power["供电与保护"]
+        J1["J1 USB-C 5V"] --> U5["U5 TPS2553D（限流 / 反接保护）"]
+        J2["J2 预留 5V 电池模块"] --> JP1["JP1 电源选择"]
+        U5 --> JP1
+        JP1 -->|"5V_SYS"| U4["U4 TPS7A2033（模拟 LDO 3V3_A）"]
+        JP1 -->|"JP2 跳帽"| ESP5V["ESP32 5V 输入"]
+    end
+
+    subgraph Analog["模拟前端（全比率链路）"]
+        LC["4 线全桥传感器（E+ / E- / S- / S+）"] -->|"R1/R2 100Ω + C1"| INA["U1 INA333（R3=1kΩ 0.1%, G≈101）"]
+        REF["U3 REF3012（VBIAS ≈ 1.25V）"] --> INA
+        INA -->|"R4/R5 100Ω + C2 100nF"| ADC["U2 ADS1232 24-bit ADC（CH1 / G=1 / 10 SPS）"]
+    end
+
+    subgraph Digital["主控、外设与手机端"]
+        ADC <-->|"GPIO34 DOUT / GPIO25 SCLK / GPIO26 PDWN"| ESP["外接 ESP32 开发板（直插 J3/J5 + 3V3_D 回送）"]
+        IO["SW1 去皮键 · D1 LED · J4 5V 蜂鸣器驱动"] <--> ESP
+        ESP <-->|"BLE 4.2 GATT v1（10Hz Notify + Indicate）"| APP["原生 Kotlin Android App（实时显示 · 两步标定 · 重连）"]
+    end
+
+    U4 -.->|"3V3_A 激励 & REFP"| LC
+    U4 -.->|"3V3_A"| ADC
+```
+
+---
+
+## 模块总览
+
+### 1. 硬件 PCB 与电路仿真（[`hardware/`](hardware/README.md) · [`simulation/`](simulation/README.md)）
+
+* **PCB 规格**：`100 × 80 mm` 双层板（满足嘉立创免费打样尺寸与工艺边界），共 45 个板上位号、20 颗全盖油过孔、79 个独立钻孔；全部芯片为带引脚封装（零 QFN/DFN/BGA），绝大多数阻容为 0805，面向手工焊接优化。
+* **关键电路**：
+  * **模拟链路**：`INA333`（`R3 = 1 kΩ ±0.1%` 薄膜电阻，`G ≈ 101`）+ `REF3012`（1.25 V 零点偏置）+ `R4/R5 = 100 Ω ±0.1%` / `C2 = 100 nF` RC 滤波 + `ADS1232`（内部时钟、通道 1、增益 1、10 SPS）。
+  * **接口与可测性**：双排 `1×19`（2.54 mm 针距、25.40 mm 排距）直插现有 ESP32 开发板（天线区双面 0% 真铜净空）；板载 6 枚测试点（`TP1 GND`、`TP2 5V_SYS`、`TP3 3V3_A`、`TP4 VBIAS`、`TP5 AMP_OUT`、`TP6 3V3_D`）便于逐级上电核对。
+* **硬件版本说明**：
+  * **已打样首版（Git 标签 `v1.5`）**：`2026-12-07 11:15` 制板包（`SW1` 触点已修正，SHA-256 `01fbe49c...`），已下单打样。
+  * **工作区当前版（`V1.5.1`）**：在 `v1.5` 基础上完成 `2026-12-16` 三处 GND 过孔外移与底层 `3V3_D` 回流绕线优化并统一丝印，严格 PCB DRC 0 项，原理图仅剩 `U5.4`（开漏 FAULT 悬空）1 项预期警告。历史版本可按 [hardware/CHANGELOG.md](hardware/CHANGELOG.md) 通过 Git 标签导出。
+* **ngspice 独立仿真**：使用独立 `ngspice 41` 与 TI 官方 `INA333` SPICE 模型复现了 V1.4 前端 `47 Ω` 串联电阻引发的持续振荡问题，并验证 `100 Ω` 对照组稳定通过（已合入 V1.5+），同时覆盖供电切换、蜂鸣器、LED 与去皮键仿真。
+
+### 2. ESP32 固件（[`firmware/`](firmware/README.md)）
+
+基于 Arduino CLI 与 ESP32 开发板包 `3.3.12-cn`（目标板 `esp32:esp32:esp32`），采用无外部第三方库的模块化 C++ 头文件架构（入口 [ScaleFirmware.ino](firmware/ScaleFirmware/ScaleFirmware.ino)）：
+
+* **双数据源采样（[`AdcSampling.h`](firmware/ScaleFirmware/AdcSampling.h) · [`Esp32Ads1232Pins.h`](firmware/ScaleFirmware/Esp32Ads1232Pins.h)）**：
+  * 默认模式直接驱动 `ADS1232`（`GPIO34 DOUT` / `GPIO25 SCLK` / `GPIO26 PDWN`），读取有符号 24 位原始码，并识别 `timeout`、`missed_ready`、`data_line_fault` 三类硬件故障。
+  * `-Simulated` 模拟构建无需秤板即可每 ~100 ms 生成受控原始码，并开放 115200 波特串口指令（`raw <code>`、`zero`、`ref <grams>`、`cancel`、`status`），便于脱板联调 Android App。
+* **滤波与称重换算（[`Weighing.h`](firmware/ScaleFirmware/Weighing.h)）**：3 点中值滤波，兼容传感器正/反接线极性；内部以有符号毫克（`filtered_mg`）保留中间精度，超 `±10,000 g` 报告 `over_range`；故障、饱和或标定变更时自动清空滤波窗。
+* **两步标定与断电保存（[`Calibration.h`](firmware/ScaleFirmware/Calibration.h) · [`CalibrationNvs.h`](firmware/ScaleFirmware/CalibrationNvs.h)）**：每步先延时 500 ms 再采集连续 20 个样本，校验采样跨度（≤ 512 码）与两点码差（≥ 4096 码），仅在 NVS 写入成功后切换生效并递增修订号；实板与模拟模式使用独立 NVS 命名空间（`scale-cal` / `scale-sim-cal`），互不污染。
+* **BLE GATT 服务（[`ScaleBleService.cpp`](firmware/ScaleFirmware/ScaleBleService.cpp) · [`BleSession.h`](firmware/ScaleFirmware/BleSession.h)）**：广播 `Scale-XXXX`（模拟模式 `Scale-Sim-XXXX`），以 100 ms 周期调度重量 Notify（丢包跳帧不堆积），处理标定命令 Write-with-Response 与 Indicate 回执（含 3 s 确认超时断连保护）。
+* **编译期自检**：支持一键运行 **91 条 `static_assert`**（协议 30 / 采样 16 / 称重 26 / 标定 11 / BLE 8），直接对照跨端协议测试向量。
+
+### 3. Android 手机端（[`android/`](android/README.md)）
+
+轻量级原生 Kotlin 应用（包名 `org.analogcircuit.scale`，当前 `v0.1.1`，支持 **Android 8.0–15 / API 26–35**），不依赖重型第三方 UI 或 BLE 封装库：
+
+* **设备发现与连接管理（[`ScaleBleClient.kt`](android/app/src/main/java/org/analogcircuit/scale/ScaleBleClient.kt)）**：按主服务 UUID 筛选周边电子秤并由用户手动选择；连接后自动发现服务、订阅重量 Notify 与标定 Indicate 并读取标定快照；前台断连时立即清空旧重量（避免误读过期数值），并在 10 s 窗口内自动重连同一设备。
+* **称重显示与两步标定界面（[`MainActivity.kt`](android/app/src/main/java/org/analogcircuit/scale/MainActivity.kt) · [`ScaleCalibration.kt`](android/app/src/main/java/org/analogcircuit/scale/ScaleCalibration.kt)）**：以 5 g 显示分度展示重量，明确区分真实采样与模拟采样来源，清晰提示“待标定 / 数据不可用 / 超出量程”；引导用户依次完成“采集空载”与“采集砝码并标定”并展示回执状态与修订号。
+* **跨端协议校验（[`ScaleProtocol.kt`](android/app/src/main/java/org/analogcircuit/scale/ScaleProtocol.kt)）**：与固件复用同一份 [v1-vectors.txt](tests/protocol/v1-vectors.txt) 测试向量，附带 9 项 JVM 单元测试（6 项标定状态回归 + 3 项协议编解码校验）。
+
+### 4. BLE 协议 v1（[`android/ble-protocol.md`](android/ble-protocol.md)）
+
+* 单主服务（`76bdb85c-...`）下设 3 个特征值，全部采用小端序二进制帧，拒绝版本号或长度不匹配的报文：
+  * **重量通知（Notify，8 字节）**：版本 + 状态（有效 / 待标定 / 不可用 / 超量程）+ 单位 + 数据来源（ADS1232 / 模拟）+ `u16` 采样序号 + `i16` 有符号克重（`−10000` 至 `10000`）。
+  * **标定命令（Write with Response，6 字节）**：版本 + 操作码（采集空载 / 采集砝码 / 取消）+ `u16` 请求编号 + `u16` 砝码质量（g）。
+  * **标定状态与回执（Read / Indicate，8 字节）**：版本 + 操作码 + 10 种细粒度结果码（正在采样 / 成功 / 未稳定 / 码差过小等）+ 状态标志位 + 请求编号 + `u16` 持久化修订号。
+
+---
 
 ## 编译与测试
 
-在仓库根目录用 PowerShell 7 运行。ESP32 开发板包、Arduino CLI 和 Android 工具链的路径见[固件说明](firmware/README.md)与[手机端说明](android/README.md)。构建产物和缓存放在本机的 `.scale-build/` 下。
+在仓库根目录使用 **PowerShell 7** 运行构建脚本，构建产物与工具链缓存默认位于本地 `.scale-build/`。环境路径覆盖参数详见 [firmware/README.md](firmware/README.md) 与 [android/README.md](android/README.md)。
+
+### 1. ESP32 固件构建与编译期检查
+
+需要 Arduino CLI、ESP32 开发板包 `3.3.12-cn` 及 Python 3：
 
 ```powershell
+# 构建默认实板固件（ADS1232 采样）
 pwsh -NoProfile -File ./firmware/build.ps1
+
+# 构建软件模拟固件（无需秤板即可联调 Android App）
 pwsh -NoProfile -File ./firmware/build.ps1 -Simulated
+
+# 运行全部 5 个模块共 91 条编译期 static_assert 自检
 pwsh -NoProfile -File ./firmware/build.ps1 -CheckProtocol -CheckSampling -CheckWeighing -CheckCalibration -CheckBle
-pwsh -NoProfile -File ./android/build.ps1
 ```
 
-两端共用[报文样例](tests/protocol/v1-vectors.txt)。Android 依赖已缓存时可加 `-Offline`。模拟固件通过软件生成原始码，调试时请核对数据来源。实板测试与日志要求见[验收记录](tests/README.md)。
+### 2. Android 客户端构建与单元测试
 
-## 当前状态
+需要 JDK 17、Gradle 8.10.2 及 Android SDK（API 35 / Build Tools 35.0.0）：
 
-- V1.5.1 为 100 × 80 mm 双层板，45 个器件、20 个过孔。PCB 严格 DRC 通过，原理图仅有 U5-4 悬空警告。 [装配与检查记录](hardware/assembly.md)
-- **截至文档更新，尚未采购，也未打板下单。**
-- ngspice 已复跑称重、供电和外围功能工况。V1.4 前端模型中 47 Ω 未通过，100 Ω 对照通过。V1.5.1 整机性能待实测。 [仿真验收记录](simulation/README.md)
-- ESP32 和 Android 基础工程已建立，报文共用 [BLE 协议 v1](android/ble-protocol.md)。ADC 采样、称重换算和 5 g 显示数据已通过软件检查，实物称重和误差待验。[采样验收记录](tests/sampling/module-2.md) · [称重验收记录](tests/weighing/module-3.md)
-- 两步标定状态机和保存接口已通过固件编译与模拟存储检查，实体 ESP32 断电保存待验。[标定验收记录](tests/calibration/module-4.md)
-- ESP32 BLE 服务与发包调度已通过编译期验证，手机实测收包频率、断线恢复和无线标定待验。[BLE 验收记录](tests/ble/module-5.md)
-- Android 首版的选秤、实时显示、两步标定和重连已完成软件验收，整体刷机和实测进度见 [模块 7 联调记录](tests/integration/module-7.md)。
+```powershell
+# 构建调试 APK 并运行全部 JVM 单元测试
+pwsh -NoProfile -File ./android/build.ps1
 
-## 下一步
+# 已有依赖缓存时离线构建 / 仅跑单元测试
+pwsh -NoProfile -File ./android/build.ps1 -Offline
+pwsh -NoProfile -File ./android/build.ps1 -Offline -UnitTestsOnly
+```
 
-1. 核对实物：开发板型号与 USB 转串口芯片、传感器灵敏度与桥阻。见 [ESP32 资料索引](references/esp32/README.md)。
-2. 确认 ESP32 实物对位后，使用 V1.5.1 制板文件打样。按[三周实施计划](docs/project-plan.md)准备砝码。
-3. 焊接后按[打板与接线说明](hardware/README.md)的测试点上电自检。
-4. 先用模拟固件联调 Android App，再切换 ADS1232 固件做实物标定，数据存 `tests/`。
+### 3. 模拟前端电路仿真复跑（可选）
+
+将便携版 `ngspice 41` 与 TI `INA333` SPICE 模型放入 `simulation/.tools/` 后，在仓库根目录运行：
+
+```powershell
+python -B -X utf8 ./simulation/run.py --ngspice ./simulation/.tools/ngspice/bin/ngspice.exe --ina333 ./simulation/.tools/sbom310.zip
+```
+
+---
+
+## 验证状态矩阵
+
+| 验证维度 | 状态 | 关键证据与记录 |
+| --- | --- | --- |
+| PCB 规则与制造文件核对 | ✅ 已完成 | 严格 PCB DRC 0 项；`v1.5` 与 `V1.5.1` 制板包经独立铜层/钻孔/阻焊核对，0 短路 0 断路；见 [assembly.md](hardware/assembly.md) |
+| 前端稳定性与外围仿真 | ✅ 已完成 | `ngspice 41` + TI `INA333` 模型验证 `100 Ω` 稳定通过，复现 `47 Ω` 振荡；见 [simulation/README.md](simulation/README.md) |
+| 固件编译与协议/算法断言 | ✅ 已完成 | 实板与模拟固件均编译通过，91/91 `static_assert` 通过；见 [tests/README.md](tests/README.md) |
+| Android 构建与单元测试 | ✅ 已完成 | `v0.1.1` APK 构建通过，9/9 JVM 单元测试通过；见 [module-6.md](tests/android/module-6.md) |
+| 实机模拟联调（ESP32 + 手机） | ✅ 核心通过 | ESP32-D0WD-V3（`Scale-Sim-DC85`）+ 手机实测两步标定、±10 kg 边界、断电保存、自动重连，发包与显示刷新均达 **10.0 Hz**；见 [module-7.md](tests/integration/module-7.md) |
+| 实板焊接与实物称重验收 | ⏳ 进行中 | 首版 `v1.5` PCB 已打板下单；待焊板、上电测试点核对、实物砝码逐点误差/重复性/偏载与 30 分钟稳定性测试 |
+
+---
+
+## 路线图（Roadmap）
+
+* **首版已实现（v0.1 / 硬件 V1.5–V1.5.1）**：
+  * [x] 100 × 80 mm 双层模拟前端与 USB-C 供电 PCB 设计及仿真验证
+  * [x] ESP32 ADS1232 采样驱动 + 软件模拟采样源
+  * [x] 3 点中值滤波、双向 10 kg 量程换算与两步标定 NVS 持久化
+  * [x] BLE 协议 v1（10 Hz Notify + Indicate 回执）及跨端共用测试向量
+  * [x] 原生 Kotlin Android 客户端（扫描选秤、5 g 显示、无线两步标定、10 s 自动重连）
+* **后续迭代规划**：
+  * [ ] `v1.5` 实板焊接、测试点上电核对与标准砝码实测验收（数据归档至 `tests/`）
+  * [ ] 补全模拟与实板边界测试（重连窗口耗尽、标定中途取消）
+  * [ ] 基础扩展功能：物理按键（`SW1`）与无线去皮、单位切换、称重历史记录
+  * [ ] 课程加分功能：三步分步配料状态机与声光提示（`recipe_alert`：LED + 蜂鸣器）、多点分段标定与误差修正
+  * [ ] 供电扩展评估：锂电池充放电与电源无缝切换方案
+
+---
+
+## 仓库目录
+
+```text
+.
+├── hardware/           # 当前 V1.5.1 嘉立创 EDA 工程、Gerber、BOM、坐标表、对位图与版本记录
+├── simulation/         # ngspice 可复跑网表、运行脚本与稳定性/外围波形数据
+├── firmware/           # ESP32 固件源码（ScaleFirmware/）与 PowerShell 构建/断言脚本
+├── android/            # 原生 Kotlin Android 工程、构建脚本与 BLE 协议 v1 规范
+├── tests/              # 跨端共用协议测试向量、模块 1–7 验收记录与实测数据存放目录
+├── references/         # ESP32 开发板排针对照、烧录工具与公共参考资料
+└── docs/               # 课程任务书、课程 PPT 原件与三周团队实施计划
+```
+
+---
+
+## 安全提示与文档索引
+
+* **供电与烧录安全**：板上**无锂电池充电电路、无自动切源**，请先断电再切换 `JP1`（1–2 选 USB-C `J1`，2–3 选外部稳压 5 V 电池 `J2`）；烧录 ESP32 前务必**断开所有电源与 USB，拔下 `JP2` 并取下开发板单独烧录**（仅拔 `JP2` 仍可能经 `J3-19` 给 ADC 数字侧反灌供电）。
+* **复刻核对**：打样或装配前请先用 100% 比例打印 [ESP32 直插对位图](hardware/ESP32_Alignment.pdf) 核对实际开发板排距与方向，并核对称重传感器线序（`J_SENSOR` 由方形焊盘向上依次为 `E+、E−、S−、S+`）。
+* **详细文档入口**：
+  * 硬件接线与上电检查：[hardware/README.md](hardware/README.md) · [hardware/assembly.md](hardware/assembly.md) · [hardware/CHANGELOG.md](hardware/CHANGELOG.md)
+  * 电路仿真说明：[simulation/README.md](simulation/README.md)
+  * 固件与手机端说明：[firmware/README.md](firmware/README.md) · [android/README.md](android/README.md) · [android/ble-protocol.md](android/ble-protocol.md)
+  * 课程计划与测试记录：[docs/project-plan.md](docs/project-plan.md) · [tests/README.md](tests/README.md) · [tests/integration/module-7.md](tests/integration/module-7.md)
