@@ -16,6 +16,7 @@ C21,53mm,29.5mm,Top,90
 C22,56mm,29.5mm,Top,90
 C23,19.5mm,46.2mm,Top,0
 C24,19.5mm,48.5mm,Top,0
+C25,59.5mm,60.2mm,Top,180
 C3,39.726mm,40.493mm,Top,270
 C4,31mm,48.8mm,Top,0
 C5,35mm,52mm,Top,90
@@ -57,6 +58,8 @@ R21,42.5mm,6.5mm,Top,0
 R22,59.5mm,43mm,Top,0
 R23,59.5mm,46.2mm,Top,0
 R24,59.5mm,49.4mm,Top,0
+R25,59.5mm,53mm,Top,0
+R26,59.5mm,56.6mm,Top,180
 R3,26mm,45mm,Top,0
 R4,35mm,38.2mm,Top,0
 R5,35mm,35.4mm,Top,0

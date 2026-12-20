@@ -2,7 +2,7 @@
 
 首版 ESP32 工程入口为 [ScaleFirmware.ino](ScaleFirmware/ScaleFirmware.ino)，目标板为 `esp32:esp32:esp32`，使用已安装的 ESP32 开发板包 `3.3.12-cn`。报文定义见 [BLE 协议](../android/ble-protocol.md)。
 
-从项目根目录构建。使用 PowerShell 7 和 Python 3。构建脚本默认使用本机安装路径，其他电脑可用 `-ArduinoCli` 指定 Arduino CLI 可执行文件，用 `-InstalledArduinoData` 指定含 `packages/` 的 Arduino15 目录。构建脚本将已安装的 Arduino 板卡包复制到项目内，编译产物与缓存位于 `.scale-build/arduino/`。
+从项目根目录构建。使用 PowerShell 7 和 Python 3。构建脚本会自动探测 `PATH`、`$env:ARDUINO_CLI` / 常见安装目录下的 `arduino-cli`，以及 `$env:ARDUINO_DIRECTORIES_DATA` / `%LOCALAPPDATA%\Arduino15` 目录，也可用 `-ArduinoCli` 与 `-InstalledArduinoData` 显式覆盖；默认直接复用本机已安装的 Arduino 板卡包（不再整份复制数 GB 文件，如需隔离到项目内可加 `-CopyPackages`），编译产物与缓存位于 `.scale-build/arduino/`。
 
 ```powershell
 pwsh -NoProfile -File './firmware/build.ps1'
@@ -14,7 +14,7 @@ pwsh -NoProfile -File './firmware/build.ps1' -CheckBle -CheckCalibration -CheckW
 
 ## ADC 原始码
 
-默认构建从 V1.5.1 秤板上的 ADS1232 采样，J3 的数据、时钟和启停分别接 ESP32 的 GPIO34、GPIO25、GPIO26。`-Simulated` 构建每约 100 ms 输出一个模拟样本，依次循环输出 `32`、`120032`、`−59968` 三组原始码，每组 20 个样本。
+默认构建从 V2.1 秤板上的 ADS1232 采样，`J3` 的数据、时钟和启停分别接 ESP32 的 `GPIO34`、`GPIO25`、`GPIO26`（此外 V2.1 硬件已在 `J3` 接通 `GPIO33` 去皮键、`GPIO32` LED、`GPIO27` 蜂鸣器与 `GPIO35` 电池分压采样，待后续固件版本接入）。`-Simulated` 构建每约 100 ms 输出一个模拟样本，依次循环输出 `32`、`120032`、`−59968` 三组原始码，每组 20 个样本。
 
 串口使用 115200 波特率。注释行以 `#` 开头，CSV 列为 `ms,source,status,raw_code,weight_status,filtered_mg,weight_g`。来源字段为 `ads1232` 或 `simulation`。有效样本标为 `ready`，超时、错过就绪或数据线异常分别标为 `timeout`、`missed_ready`、`data_line_fault`，异常行的原始码留空。
 

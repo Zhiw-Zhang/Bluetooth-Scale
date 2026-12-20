@@ -2,7 +2,7 @@
 
 [English](README.en.md) · [硬件与接线](hardware/README.md) · [电路仿真](simulation/README.md) · [ESP32 固件](firmware/README.md) · [Android 客户端](android/README.md) · [BLE 协议](android/ble-protocol.md) · [验收测试](tests/README.md)
 
-![Hardware](https://img.shields.io/badge/Hardware-PCB%20V2.0%20%284--Layer%20SMT%20%2B%20Li--ion%29-2ea44f)
+![Hardware](https://img.shields.io/badge/Hardware-PCB%20V2.1%20%284--Layer%20SMT%20%2B%20Li--ion%29-2ea44f)
 ![Frontend](https://img.shields.io/badge/Frontend-INA333%20%2B%20ADS1232%2024--bit-0969da)
 ![Firmware](https://img.shields.io/badge/Firmware-ESP32%20%28Arduino%203.3.12--cn%29-E7352C)
 ![Android](https://img.shields.io/badge/Android-Kotlin%20v0.1.1%20%28API%2026--35%29-3DDC84)
@@ -10,7 +10,7 @@
 
 一套面向模拟电子技术课程与开源复刻的全栈**蓝牙电子秤**项目，覆盖 **4 层 PCB 硬件设计（嘉立创 EDA 专业版 + 锂电池充放 + 经济型 SMT）**、**ngspice 前端稳定性仿真**、**ESP32 嵌入式固件**、**原生 Kotlin Android 客户端**，以及两端共享的 **BLE 二进制协议与跨端测试向量**。
 
-项目以 **0–10 kg 量程 / 5 g 显示分度** 为设计目标（实物称重精度待 V2.0 贴片回板与砝码标定实测验证），强调独立模拟前端可分析性、低噪声模数电源隔离，以及通过软件模拟采样实现的无硬件提前联调能力。
+项目以 **0–10 kg 量程 / 5 g 显示分度** 为设计目标（实物称重精度待 V2.1 贴片回板与砝码标定实测验证），强调独立模拟前端可分析性、低噪声模数电源隔离，以及通过软件模拟采样实现的无硬件提前联调能力。
 
 ---
 
@@ -27,17 +27,18 @@
 
 ## 系统架构
 
-系统采用**比率测量（Ratiometric）**思路：称重电桥激励与 `ADS1232` 参考电压共用同一路取自升压前的低噪声模拟 `3.3 V`（`3V3_A`），抵消电源缓慢漂移并规避升压开关纹波；模拟电源 `3V3_A` 与独立数字 `3.3 V`（`3V3_D`）完全分开，经完整 `Inner1` 地平面参考共地。
+系统采用**比率测量（Ratiometric）**思路：称重电桥激励与 `ADS1232` 参考电压共用同一路取自升压前的低噪声模拟 `3.0 V`（`3V0_A`，覆盖单节锂电完整放电区间直至 `3.05 V` 不进 Dropout），抵消电源缓慢漂移并规避升压开关纹波；模拟电源 `3V0_A` 与独立数字 `3.3 V`（`3V3_D`）完全分开，经完整 `Inner1` 地平面参考共地。
 
 ```mermaid
 flowchart LR
     subgraph Power["充放电、路径切换与电源隔离"]
         J1["J1 USB-C 5V"] --> U5["U5 TP4056（≈545 mA 充电）"]
         U5 <--> JBAT["J_BAT PH2.0 3.7V 锂电池"]
-        J1 --> PP["Power-Path 自动切源（Q2 SI2301 + D3 SS34）"]
+        J1 --> PP["Power-Path 自动切源（Q2 SI2301 + D3 SS34 + R17 10kΩ）"]
         JBAT --> PP
         PP --> SW["SW_PWR 硬总开关"]
-        SW -->|"VSYS_SW（升压前纯净电源）"| U4["U4 TPS7A2033（模拟 LDO 3V3_A）"]
+        SW -->|"VSYS_SW（升压前纯净电源）"| U4["U4 TPS7A2030（模拟 LDO 3V0_A）"]
+        SW -->|"R25/R26 100kΩ + C25 100nF"| VBATADC["BAT_ADC → J3-14 (GPIO35)"]
         SW --> U6["U6 MT3608 升压（5V_SYS ≈ 5.31V）"]
         U6 --> U7["U7 AMS1117-3.3（独立数字 3V3_D）"]
         U6 -->|"D5 SS34 防倒灌"| ESP5V["ESP32 5V 输入（≈ 5.0V）"]
@@ -45,7 +46,7 @@ flowchart LR
 
     subgraph Analog["模拟前端（全比率链路）"]
         LC["4 线全桥传感器（XH2.54-4P）"] -->|"R1/R2 100Ω + C1 + C23/C24 1nF"| INA["U1 INA333（R3=1kΩ 0.1%, G≈101）"]
-        REF["U3 REF3012（VBIAS ≈ 1.25V）"] --> INA
+        REF["U3 REF3012（VBIAS ≈ 1.25V, R7=10kΩ）"] --> INA
         INA -->|"R4/R5 100Ω + C2 100nF"| ADC["U2 ADS1232 24-bit ADC（CH1 / G=1 / 10 SPS）"]
     end
 
@@ -55,9 +56,10 @@ flowchart LR
         ESP <-->|"BLE 4.2 GATT v1（10Hz Notify + Indicate）"| APP["原生 Kotlin Android App（实时显示 · 两步标定 · 重连）"]
     end
 
-    U4 -.->|"3V3_A 激励 & REFP"| LC
-    U4 -.->|"3V3_A"| ADC
+    U4 -.->|"3V0_A 激励 & REFP"| LC
+    U4 -.->|"3V0_A"| ADC
     U7 -.->|"3V3_D"| ADC
+    VBATADC -.->|"ADC1 电量采样"| ESP
 ```
 
 ---
@@ -66,14 +68,14 @@ flowchart LR
 
 ### 1. 硬件 PCB 与电路仿真（[`hardware/`](hardware/README.md) · [`simulation/`](simulation/README.md)）
 
-* **PCB 规格（V2.0）**：`100 × 80 mm` **4 层板**（满足嘉立创 1–4 层免费打样尺寸与工艺边界），共 74 个板上位号、44 个网络、90 颗过孔、147 个唯一钻孔（密度 18,375 孔/m²）；全部贴片器件集中于顶面，面向**嘉立创经济型单面 SMT** 优化（19 种 59 颗基础库 + 8+1 种 9 颗扩展库），仅留 6 颗防反接/排母直插插件手焊。
+* **PCB 规格（V2.1）**：`100 × 80 mm` **4 层板**（满足嘉立创 1–4 层免费打样尺寸与工艺边界），共 77 个板上位号、45 个网络、95 颗过孔、152 个唯一钻孔（密度 19,000 孔/m²）；全部贴片器件集中于顶面，面向**嘉立创经济型单面 SMT** 优化（19 种 62 颗基础库 + 8+1 种 9 颗扩展库），仅留 6 颗防反接/排母直插插件手焊。
 * **关键电路**：
-  * **供电与充电**：`TP4056`（≈ 545 mA 恒流充电）+ `SI2301/SS34` Power-Path 自动切源 + `SW_PWR` 硬总开关；模拟 LDO `TPS7A2033` 取自升压前纯净 `VSYS_SW`，`MT3608` 5.31 V 升压专供数字侧（独立 `AMS1117-3.3` + `D5 SS34` 防倒灌 `ESP_V5` + `J4` 蜂鸣器）；`J3.19` 悬空 + `R22–R24 (1 kΩ)` 串阻支持关总开关免拔板 USB 烧录。
-  * **模拟链路**：`C23/C24 (1 nF)` 共模 EMI 电容 + `INA333`（`R3 = 1 kΩ ±0.1%` 薄膜电阻，`G ≈ 101`）+ `REF3012`（1.25 V 零点偏置）+ `R4/R5 = 100 Ω` / `C2 = 100 nF` RC 滤波 + `ADS1232`（内部时钟、通道 1、增益 1、10 SPS）。
-  * **接口与可测性**：双排 `1×19`（2.54 mm 针距、25.40 mm 排距）直插现有 ESP32 开发板（4 层铜皮天线区 0% 真铜净空）；XH2.54/PH2.0 防反接座；板载 6 枚测试点（`TP1 GND`、`TP2 5V_SYS`、`TP3 3V3_A`、`TP4 VBIAS`、`TP5 AMP_OUT`、`TP6 3V3_D`）。
+  * **供电、充电与电量采样**：`TP4056`（≈ 545 mA 恒流充电）+ `SI2301/SS34/R17(10 kΩ)` Power-Path 自动切源 + `SW_PWR` 硬总开关；模拟 LDO 选用 **`TPS7A2030`（`3.0 V` / `3V0_A`）** 直接取自升压前纯净 `VSYS_SW`（电池低至 `3.05 V` 仍稳压不掉出），另经 `R25/R26 (100 kΩ)` + `C25 (100 nF)` 分压接入 `J3-14 (GPIO35 / ADC1)` 采样电池电压（关机零漏电）；`MT3608` 5.31 V 升压专供数字侧（独立 `AMS1117-3.3` + `D5 SS34` 防倒灌 `ESP_V5` + `J4` 蜂鸣器）；`J3.19` 悬空 + `R22–R24 (1 kΩ)` 串阻支持关总开关免拔板 USB 烧录。
+  * **模拟链路**：`C23/C24 (1 nF)` 共模 EMI 电容 + `INA333`（`R3 = 1 kΩ ±0.1%` 薄膜电阻，`G ≈ 101`）+ `REF3012`（1.25 V 零点偏置，预偏置负载 `R7 = 10 kΩ`）+ `R4/R5 = 100 Ω` / `C2 = 100 nF` RC 滤波 + `ADS1232`（内部时钟、通道 1、增益 1、10 SPS）。
+  * **接口与可测性**：双排 `1×19`（2.54 mm 针距、25.40 mm 排距）直插现有 ESP32 开发板（4 层铜皮天线区 0% 真铜净空）；XH2.54/PH2.0 防反接座；板载 6 枚测试点（`TP1 GND`、`TP2 5V_SYS`、`TP3 3V0_A`、`TP4 VBIAS`、`TP5 AMP_OUT`、`TP6 3V3_D`）。
 * **硬件版本说明**：
-  * **当前工作区版（`V2.0`，2026-12-20）**：4 层板 + 单节锂电池充放电自动切换 + 嘉立创经济型 SMT 优化版（Gerber SHA-256 `177a4f87...`），原理图 ERC 0 错误、PCB 严格 DRC 0 项间距/连接/禁止区错误、74 器件 242 焊盘逐脚网表 0 差异。
-  * **历史 2 层版本（`v1.3`–`v1.5.1`）**：早期 2 层手工焊接版（其中 `v1.5` 曾打样验证）均完整归档于 Git 标签，可按 [hardware/CHANGELOG.md](hardware/CHANGELOG.md) 随时导出。
+  * **当前工作区版（`V2.1`，2026-12-20）**：4 层板 + 单节锂电池充放电自动切换 + `3.0 V` 低压差模拟 LDO + `GPIO35` 电量采样 + 嘉立创经济型 SMT 优化版（Gerber SHA-256 `367fa7fa...`），原理图 ERC 0 错误、**PCB 严格 DRC 连续两次 0 项错误（`passed: true`）**、Excel/CSV 两份 BOM 料号完全一致。
+  * **历史版本（`v1.3`–`v2.0`）**：早期 2 层手工焊接版（`v1.5` 曾打样）及 `v2.0` 初版均完整归档于 Git 标签，可按 [hardware/CHANGELOG.md](hardware/CHANGELOG.md) 随时导出。
 * **ngspice 独立仿真**：使用独立 `ngspice 41` 与 TI 官方 `INA333` SPICE 模型复现了 V1.4 前端 `47 Ω` 串联电阻引发的持续振荡问题，并验证 `100 Ω` 对照组稳定通过（已合入 V1.5+），同时覆盖供电切换、蜂鸣器、LED 与去皮键仿真。
 
 ### 2. ESP32 固件（[`firmware/`](firmware/README.md)）
@@ -151,29 +153,28 @@ python -B -X utf8 ./simulation/run.py --ngspice ./simulation/.tools/ngspice/bin/
 
 | 验证维度 | 状态 | 关键证据与记录 |
 | --- | --- | --- |
-| PCB 规则与制造文件核对 | ✅ 已完成 | 严格 PCB DRC 0 项；`v1.5` 与 `V1.5.1` 制板包经独立铜层/钻孔/阻焊核对，0 短路 0 断路；见 [assembly.md](hardware/assembly.md) |
+| PCB 规则与制造文件核对 | ✅ 已完成 | `V2.1` 严格 PCB DRC 连续两次 **0 项（`passed: true`）**，Gerber 四层铜皮/钻孔/天线净空区与飞针网表独立核对通过；见 [assembly.md](hardware/assembly.md) |
 | 前端稳定性与外围仿真 | ✅ 已完成 | `ngspice 41` + TI `INA333` 模型验证 `100 Ω` 稳定通过，复现 `47 Ω` 振荡；见 [simulation/README.md](simulation/README.md) |
 | 固件编译与协议/算法断言 | ✅ 已完成 | 实板与模拟固件均编译通过，91/91 `static_assert` 通过；见 [tests/README.md](tests/README.md) |
 | Android 构建与单元测试 | ✅ 已完成 | `v0.1.1` APK 构建通过，9/9 JVM 单元测试通过；见 [module-6.md](tests/android/module-6.md) |
 | 实机模拟联调（ESP32 + 手机） | ✅ 核心通过 | ESP32-D0WD-V3（`Scale-Sim-DC85`）+ 手机实测两步标定、±10 kg 边界、断电保存、自动重连，发包与显示刷新均达 **10.0 Hz**；见 [module-7.md](tests/integration/module-7.md) |
-| 实板焊接与实物称重验收 | ⏳ 进行中 | 首版 `v1.5` PCB 已打板下单；待焊板、上电测试点核对、实物砝码逐点误差/重复性/偏载与 30 分钟稳定性测试 |
+| 实板 SMT 回板与实物称重验收 | ⏳ 进行中 | `V2.1` 4 层经济型 SMT 制板包已就绪；待下单贴片、手焊 6 颗接插件、逐级上电核对测试点与标准砝码实测验收 |
 
 ---
 
 ## 路线图（Roadmap）
 
-* **首版已实现（v0.1 / 硬件 V1.5–V1.5.1）**：
-  * [x] 100 × 80 mm 双层模拟前端与 USB-C 供电 PCB 设计及仿真验证
+* **已完成（软件 v0.1 / 硬件 V2.1）**：
+  * [x] 100 × 80 mm **4 层**模拟前端 + 单节锂电池充放电自动切换（`TP4056 + Power-Path + TPS7A2030 3.0 V + GPIO35 电量采样 + MT3608`）PCB 及经济型 SMT 文件
   * [x] ESP32 ADS1232 采样驱动 + 软件模拟采样源
   * [x] 3 点中值滤波、双向 10 kg 量程换算与两步标定 NVS 持久化
   * [x] BLE 协议 v1（10 Hz Notify + Indicate 回执）及跨端共用测试向量
   * [x] 原生 Kotlin Android 客户端（扫描选秤、5 g 显示、无线两步标定、10 s 自动重连）
 * **后续迭代规划**：
-  * [ ] `v1.5` 实板焊接、测试点上电核对与标准砝码实测验收（数据归档至 `tests/`）
-  * [ ] 补全模拟与实板边界测试（重连窗口耗尽、标定中途取消）
-  * [ ] 基础扩展功能：物理按键（`SW1`）与无线去皮、单位切换、称重历史记录
+  * [ ] `V2.1` 贴片回板、手焊 6 颗插件、测试点上电核对与标准砝码实测验收（数据归档至 `tests/`）
+  * [ ] 固件补齐外设与算法：`SW1/D1/J4` 驱动、开机自动归零/去皮、复合滤波+5 g 迟滞、26-SCLK 自校准、`GPIO35` 电量采样与 5 分钟空闲休眠
+  * [ ] Android 端补齐：`g / kg` 切换、无线去皮、标定入口保护、上次设备记忆重连、SQLite 历史记录与 CSV 导出
   * [ ] 课程加分功能：三步分步配料状态机与声光提示（`recipe_alert`：LED + 蜂鸣器）、多点分段标定与误差修正
-  * [ ] 供电扩展评估：锂电池充放电与电源无缝切换方案
 
 ---
 
@@ -181,7 +182,7 @@ python -B -X utf8 ./simulation/run.py --ngspice ./simulation/.tools/ngspice/bin/
 
 ```text
 .
-├── hardware/           # 当前 V1.5.1 嘉立创 EDA 工程、Gerber、BOM、坐标表、对位图与版本记录
+├── hardware/           # 当前 V2.1 嘉立创 EDA 工程、4 层 Gerber、BOM、坐标表、对位图与版本记录
 ├── simulation/         # ngspice 可复跑网表、运行脚本与稳定性/外围波形数据
 ├── firmware/           # ESP32 固件源码（ScaleFirmware/）与 PowerShell 构建/断言脚本
 ├── android/            # 原生 Kotlin Android 工程、构建脚本与 BLE 协议 v1 规范
@@ -194,8 +195,10 @@ python -B -X utf8 ./simulation/run.py --ngspice ./simulation/.tools/ngspice/bin/
 
 ## 安全提示与文档索引
 
-* **供电与烧录安全**：板上**无锂电池充电电路、无自动切源**，请先断电再切换 `JP1`（1–2 选 USB-C `J1`，2–3 选外部稳压 5 V 电池 `J2`）；烧录 ESP32 前务必**断开所有电源与 USB，拔下 `JP2` 并取下开发板单独烧录**（仅拔 `JP2` 仍可能经 `J3-19` 给 ADC 数字侧反灌供电）。
-* **复刻核对**：打样或装配前请先用 100% 比例打印 [ESP32 直插对位图](hardware/ESP32_Alignment.pdf) 核对实际开发板排距与方向，并核对称重传感器线序（`J_SENSOR` 由方形焊盘向上依次为 `E+、E−、S−、S+`）。
+* **供电、锂电池与烧录安全**：
+  * `J_BAT`（PH2.0-2P）须接**自带保护板的单节 3.7 V 锂聚合物电池**；市售 PH2.0 电池插头红黑线序不统一，**插前务必用万用表核对正负极与板面 `+ / -` 丝印一致**。
+  * **免拔板 USB 烧录**：将板边硬总开关 **`SW_PWR` 拨至 OFF** 后直接插 ESP32 USB 线烧录即可（`D5` 阻断 5 V 倒灌、`J3.19` 悬空、`R22–R24` 1 kΩ 串阻限流保护 ADC）；若需 `SW_PWR = ON` 同时插电脑抓串口，先用万用表确认手中 ESP32 开发板 USB `VBUS` 与 `V5` 排针之间确实装有防倒灌二极管。
+* **复刻核对**：打样或装配前请先用 100% 比例打印 [ESP32 直插对位图](hardware/ESP32_Alignment.pdf) 核对实际开发板排距与方向，并核对称重传感器线序（`J_SENSOR` XH2.54-4P 由方形焊盘向上依次为 `E+、E−、S−、S+`）。
 * **详细文档入口**：
   * 硬件接线与上电检查：[hardware/README.md](hardware/README.md) · [hardware/assembly.md](hardware/assembly.md) · [hardware/CHANGELOG.md](hardware/CHANGELOG.md)
   * 电路仿真说明：[simulation/README.md](simulation/README.md)
