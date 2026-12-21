@@ -521,7 +521,9 @@ class MainActivity : Activity() {
         if (ready && telem != null) {
             batteryBadge.visibility = View.VISIBLE
             val text = when {
-                telem.usbPowered -> "USB 供电 · ${String.format(Locale.US, "%.2fV", telem.batteryMillivolts / 1000.0)}"
+                telem.usbPowered && telem.batteryPercent != ScaleProtocol.BATTERY_UNKNOWN && telem.batteryMillivolts > 0 ->
+                    "USB 充电 · ${telem.batteryPercent}% · ${String.format(Locale.US, "%.2fV", telem.batteryMillivolts / 1000.0)}"
+                telem.usbPowered -> "USB 供电"
                 telem.batteryPercent == ScaleProtocol.BATTERY_UNKNOWN -> "电量未知"
                 telem.lowBattery -> "低电量 ${telem.batteryPercent}% · ${String.format(Locale.US, "%.2fV", telem.batteryMillivolts / 1000.0)}"
                 else -> "电量 ${telem.batteryPercent}% · ${String.format(Locale.US, "%.2fV", telem.batteryMillivolts / 1000.0)}"

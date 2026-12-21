@@ -14,7 +14,7 @@ pwsh -NoProfile -File './firmware/build.ps1' -CheckBle -CheckCalibration -CheckW
 
 ## ADC 原始码
 
-默认构建从 V2.1 秤板上的 ADS1232 采样，`J3` 的数据、时钟和启停分别接 ESP32 的 `GPIO34`、`GPIO25`、`GPIO26`。上电或唤醒后的首帧采样采用 **26 个 SCLK 脉冲触发 ADS1232 内部零点自校准（Offset Calibration）**，后续连续读数使用标准 25 个 SCLK 脉冲。`-Simulated` 构建每约 100 ms 输出一个模拟样本，依次循环输出 `32`、`120032`、`−59968` 三组原始码，每组 20 个样本。
+默认构建从 V2.2 秤板上的 ADS1232 采样，`J3` 的数据、时钟和启停分别接 ESP32 的 `GPIO34`、`GPIO25`、`GPIO26`。上电或唤醒后的首帧采样采用 **26 个 SCLK 脉冲触发 ADS1232 内部零点自校准（Offset Calibration）**，后续连续读数使用标准 25 个 SCLK 脉冲。`-Simulated` 构建每约 100 ms 输出一个模拟样本，依次循环输出 `32`、`120032`、`−59968` 三组原始码，每组 20 个样本。
 
 串口使用 115200 波特率。注释行以 `#` 开头，CSV 列为 `ms,source,status,raw_code,weight_status,filtered_mg,weight_g`。来源字段为 `ads1232` 或 `simulation`。有效样本标为 `ready`，超时、错过就绪或数据线异常分别标为 `timeout`、`missed_ready`、`data_line_fault`，异常行的原始码留空。
 
@@ -38,15 +38,19 @@ pwsh -NoProfile -File './firmware/build.ps1' -CheckBle -CheckCalibration -CheckW
 
 模拟构建可在 115200 波特、带换行符的串口中输入 `raw <code>` 固定模拟原始码，并支持 `zero`、`ref <grams>`、`addref <grams>`、`tare`、`untare`、`mode <0|1|2>`、`recipe <grams>`、`cancel`、`status` 命令复核。标定日志以 `# calibration` 开头，状态码见 [BLE 协议](../android/ble-protocol.md)。
 
-## 板载外设与低功耗（V2.1）
+## 板载外设与低功耗（V2.2）
 
-[外设驱动](ScaleFirmware/ScalePeripherals.h)已接入 V2.1 秤板 `J3` 全部交互与电源监测引脚：
+[外设驱动](ScaleFirmware/ScalePeripherals.h)已接入 V2.2 秤板 `J3` 全部交互、高侧电源自锁与双通道电源监测引脚：
 
-- `SW1 (GPIO33)`：消抖按键，**短按去皮**（已去皮且空载读数为零时清皮），**长按 ≥ 1.2 s 循环切换三档量程**。
-- `D1 (GPIO32)`：状态指示灯（广播慢闪、已连接常亮、低电量双闪）。
-- `J4 (GPIO27)`：非阻塞有源蜂鸣器提示音（按键确认、标定成功/失败、超量程警示）。
-- `BAT_ADC (GPIO35)`：16 次均值采样（1:1 分压乘 2 还原电池电压与 Li-ion 剩余电量百分比），区分 USB 供电与低电量（`< 3.40 V`），通过 BLE 遥测特征值上报。
-- **空闲休眠**：实板模式下未插 USB、未连接 BLE 且重量变化平稳持续 5 分钟后，拉低 `ADS1232 PDWN` 并进入 ESP32 Deep Sleep，按 `SW1 (GPIO33)` 立即唤醒。
+- `POWER_HOLD (GPIO13 / J3-5)`：实板模式 `setup()` 首行即拉高自锁 `Q4/Q3`；关机时先等待 `SW1` 松开，再拉低 `GPIO13` 彻底断开 `VSYS_SW`（电池软关机待机 `~1.8 µA`；若板载 ESP32 正由电脑 USB 供电调试，则自动回退到 Deep Sleep）。
+- `SW1 (GPIO33 / J3-12)`：消抖多功能键（经 `D6 BAV70` 隔离复用于硬件唤醒）：
+  - **短按（`< 1.2 s` 松手）**：去皮 / 空载清皮；
+  - **中长按（`1.2–4.0 s` 松手）**：循环切换三档量程；
+  - **长按（`≥ 4.0 s` 鸣响后松手）**：触发硬关机切断 `Q3`（再次短按 `SW1` 立即开机）。
+- `D1 (GPIO32 / J3-13)`：状态指示灯（配料告警优先；常规为广播慢闪、已连接常亮、低电量双闪）。
+- `J4 (GPIO27 / J3-9)`：非阻塞有源蜂鸣器提示音（按键确认、标定成功、配料提示、超量程警示与关机确认）。
+- `BAT_ADC (GPIO35 / J3-14)` & `USB_ADC (GPIO39 / J3-16)`：双通道 16 次均值采样（各 1:1 分压乘 2）；`GPIO35` 经 `Q5/Q6` 直采真实 `VBAT`（插 USB 充电时同样上报电芯真实电压与电量百分比），`GPIO39` 独立带迟滞检测 `USB_VBUS` 插拔状态（`≥ 4.0 V` 置位 / `< 3.7 V` 释放），通过 BLE 遥测特征值上报。
+- **空闲硬关机**：实板模式下未插 USB、未连接 BLE 且重量变化平稳持续 5 分钟后，拉低 `ADS1232 PDWN` 并释放 `GPIO13 POWER_HOLD` 彻底切断整板电源，按 `SW1` 立即重新开机。
 
 ## BLE 通信
 
@@ -59,7 +63,7 @@ pwsh -NoProfile -File './firmware/build.ps1' -CheckBle -CheckCalibration -CheckW
 - [ADC 采样](ScaleFirmware/AdcSampling.h)负责 ADS1232 时序（含上电 26-SCLK 自校准）、有符号 24 位原始码、失败重试和模拟采样。
 - [称重换算](ScaleFirmware/Weighing.h)负责 2–5 点分段换算、三档量程切换、中值+自适应均值+施密特迟滞滤波、开机归零与去皮。
 - [多点标定](ScaleFirmware/Calibration.h)负责采样稳定判定、2–5 点分段标定与 NVS 持久化，同时处理去皮与换挡命令。
-- [外设与休眠](ScaleFirmware/ScalePeripherals.h)负责 `SW1/D1/J4`、`GPIO35` 电量采样与空闲 Deep Sleep。
+- [外设与电源自锁](ScaleFirmware/ScalePeripherals.h)负责 `GPIO13` 高侧硬断电自锁、`SW1/D1/J4`、`GPIO35/39` 真实电量与 USB 监测及 5 分钟空闲硬关机。
 - [BLE GATT 服务](ScaleFirmware/ScaleBleService.cpp)通过 Notify 推送重量、设备遥测与原始 ADC/零漂诊断，并回执标定/去皮/换挡/配料目标命令。
 - [三步配料告警](ScaleFirmware/RecipeAlert.h)实现边沿防重触发状态机（`Below / Approaching / Reached / OverTarget`），联动板载 `J4` 蜂鸣器与 `D1` LED 声光提示。
 

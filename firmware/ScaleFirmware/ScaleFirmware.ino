@@ -85,8 +85,11 @@ const char* weightStatusName(scale::WeightStatus status) {
 }
 
 void setup() {
+#if !defined(SCALE_SIMULATE_ADC)
+  peripherals.holdPower();  // Engage V2.2 Q3/Q4 power latch immediately on boot
+#endif
   Serial.begin(115200);
-  Serial.printf("# Scale V2.1 protocol %u, sample source %s\n",
+  Serial.printf("# Scale V2.2 protocol %u, sample source %s\n",
                 static_cast<unsigned>(scale::kProtocolVersion), kSampleSource);
   peripherals.begin(kBleSampleSource == scale::SampleSource::Simulation);
   weighing.setRangeMode(scale::RangeMode::AutoMultiInterval);
@@ -123,7 +126,7 @@ void loop() {
     calibration.disconnect();
   }
 
-  // Hardware SW1 (GPIO33): short press = Tare, long press = Cycle Range Mode
+  // Hardware SW1 (GPIO33): short press = Tare, 1.2–4 s = Cycle Range Mode, >= 4 s = Power Off
   const auto btn = peripherals.pollButton(nowMs);
   if (btn == scale::ButtonEvent::ShortPress) {
     lastActivityAtMs = nowMs;
@@ -140,6 +143,13 @@ void loop() {
     peripherals.beep(2, 50, 70);
     telemetryDirty = true;
     Serial.printf("# SW1 long press -> rangeMode=%u\n", static_cast<unsigned>(nextMode));
+  } else if (btn == scale::ButtonEvent::PowerOff) {
+#if !defined(SCALE_SIMULATE_ADC)
+    Serial.println("# SW1 4s hold -> hardware power off (wake via SW1)");
+    Serial.flush();
+    adc.enterPowerDown(nowMs);
+    peripherals.powerOff();
+#endif
   }
 
   if (const auto command = ble.takeCommand(link.generation)) {
@@ -278,14 +288,14 @@ void loop() {
     ble.sendWeight(link, notifications.packet(kBleSampleSource, weighing.reading()));
   }
 
-  // 5-minute idle auto deep sleep (real hardware only, when BLE is disconnected and not USB powered).
+  // 5-minute idle auto power-off (real hardware only, when BLE is disconnected and not USB powered).
 #if !defined(SCALE_SIMULATE_ADC)
   if (!link.connected && !peripherals.battery().usbPowered &&
       (nowMs - lastActivityAtMs >= kIdleSleepTimeoutMs)) {
-    Serial.println("# 5-min idle -> entering deep sleep (wake via SW1)");
+    Serial.println("# 5-min idle -> hardware power off (wake via SW1)");
     Serial.flush();
     adc.enterPowerDown(nowMs);
-    peripherals.enterDeepSleep();
+    peripherals.powerOff();
   }
 #endif
 
